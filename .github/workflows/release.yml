@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected version (defaults to app/build.gradle.kts)
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fizzfade-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          version=$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' app/build.gradle.kts)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected one x.y.z versionName in app/build.gradle.kts"
+            exit 1
+          fi
+          if [[ -n "$REQUESTED_VERSION" && "$REQUESTED_VERSION" != "$version" ]]; then
+            echo "::error::Requested version differs from versionName ($version)"
+            exit 1
+          fi
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+      - name: JVM regression and host integration tests
+        run: |
+          bash scripts/test.sh
+          bash scripts/test-host.sh
+      - name: Verify official host APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.6.1 --pattern QishuiMusic-21.6.0.apk --dir "$RUNNER_TEMP"
+          gh release download v0.6.2 --pattern QishuiMusic-21.8.0.apk --dir "$RUNNER_TEMP"
+          for host_version in 21.6.0 21.8.0; do
+            report="$RUNNER_TEMP/host-$host_version.json"
+            python3 scripts/verify_host.py "$RUNNER_TEMP/QishuiMusic-$host_version.apk" --output "$report"
+            jq -e --arg version "$host_version" '.apk_build == $version' "$report" >/dev/null
+          done
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build and sign release APK
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+          KEYSTORE_BASE64: ${{ secrets.FIZZFADE_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.FIZZFADE_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.FIZZFADE_KEY_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.FIZZFADE_KEY_ALIAS }}
+          RELEASE_CERT_SHA256: 023f461bf41edf1f5b5ca5bc024fd819a3219d661adffc6494423dff9a0867d1
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_ALIAS" ]]; then
+            ./gradlew :app:assembleRelease
+            echo "::error::Configure the release signing secrets listed in docs/RELEASE.md"
+            exit 1
+          fi
+          umask 077
+          SIGNING_KEY=$(mktemp "$RUNNER_TEMP/fizzfade-keystore.XXXXXX")
+          export SIGNING_KEY
+          trap 'rm -f -- "$SIGNING_KEY"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$SIGNING_KEY"
+          unset KEYSTORE_BASE64
+          bash scripts/build-gradle.sh
+
+          apk="FizzFade-$VERSION.apk"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          cert=$("$apksigner" verify --print-certs "dist/$apk" | sed -n 's/^Signer #[0-9]\+ certificate SHA-256 digest: //p')
+          if [[ "$cert" != "$RELEASE_CERT_SHA256" ]]; then
+            echo "::error::APK signing certificate differs from the expected release certificate"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/QishuiMusic-21.8.0.apk" dist/
+          cd dist
+          sha256sum "$apk" QishuiMusic-21.8.0.apk > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          tag="v$VERSION"
+          title="叠拍 FizzFade $VERSION"
+          notes="docs/releases/$VERSION.md"
+          assets=("dist/FizzFade-$VERSION.apk" dist/QishuiMusic-21.8.0.apk dist/SHA256SUMS)
+
+          existing_sha=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+          if [[ -n "$existing_sha" && "$existing_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag points to a different commit"
+            exit 1
+          fi
+          if release=$(gh release view "$tag" --json isDraft,targetCommitish 2>"$RUNNER_TEMP/release-view.log"); then
+            if ! jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' <<< "$release" >/dev/null; then
+              echo "::error::$tag already has a published release or a draft for another commit"
+              exit 1
+            fi
+          else
+            notes_args=(--generate-notes)
+            if [[ -f "$notes" ]]; then
+              notes_args=(--notes-file "$notes")
+            fi
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" "${notes_args[@]}"
+          fi
+          gh release upload "$tag" "${assets[@]}" --clobber
+          gh release edit "$tag" --draft=false --latest
