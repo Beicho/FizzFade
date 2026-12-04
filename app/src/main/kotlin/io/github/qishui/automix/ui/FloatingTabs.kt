@@ -63,7 +63,10 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.miuixCapsuleShape
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.sin
 
 data class TabItem(val label: String, val icon: ImageVector)
 
@@ -123,7 +126,14 @@ fun FloatingTabs(
         ) {
             Box(
                 modifier = Modifier
-                    .graphicsLayer { translationX = position() * ItemWidth.toPx() }
+                    .graphicsLayer {
+                        val pos = position()
+                        val frac = pos - floor(pos)
+                        val stretch = sin(frac * PI).toFloat()
+                        translationX = pos * ItemWidth.toPx()
+                        scaleX = 1f + 0.08f * stretch
+                        scaleY = 1f - 0.03f * stretch
+                    }
                     .width(ItemWidth)
                     .fillMaxHeight()
                     .clip(capsule)
@@ -141,7 +151,8 @@ fun FloatingTabs(
 /** A one-line note above the tabs with one action; null hides it. */
 class Hint(val text: String, val action: String, val onClick: () -> Unit)
 
-private val pillFold = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntSize.VisibilityThreshold)
+private val pillFoldEnter = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntSize.VisibilityThreshold)
+private val pillFoldExit = spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium, visibilityThreshold = IntSize.VisibilityThreshold)
 
 /**
  * The hint rises out of the capsule as a smaller frosted capsule. The last hint is kept while it
@@ -158,14 +169,14 @@ private fun HintPill(hint: Hint?, maxWidth: androidx.compose.ui.unit.Dp, hazeSta
     val blur = LocalBlur.current
     AnimatedVisibility(
         visible = hint != null,
-        enter = expandVertically(pillFold, expandFrom = Alignment.Bottom) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-            scaleIn(spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.86f),
-        exit = shrinkVertically(pillFold, shrinkTowards = Alignment.Bottom) + fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
-            scaleOut(spring(stiffness = Spring.StiffnessMedium), targetScale = 0.9f),
+        enter = expandVertically(pillFoldEnter, expandFrom = Alignment.Bottom) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+            scaleIn(spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.94f),
+        exit = shrinkVertically(pillFoldExit, shrinkTowards = Alignment.Bottom) + fadeOut(spring(stiffness = Spring.StiffnessMedium)) +
+            scaleOut(spring(stiffness = Spring.StiffnessMedium), targetScale = 0.96f),
     ) {
         if (current == null) return@AnimatedVisibility
         var pressed by remember { mutableStateOf(false) }
-        val press by animateFloatAsState(if (pressed) 0.95f else 1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium), label = "hint-press")
+        val press by animateFloatAsState(if (pressed) 0.96f else 1f, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium), label = "hint-press")
         Row(
             modifier = Modifier
                 .padding(bottom = 10.dp)
@@ -209,14 +220,16 @@ private fun TabCell(
     idleColor: Color,
     onClick: () -> Unit,
 ) {
+    val latestOnClick by rememberUpdatedState(onClick)
     var pressed by remember { mutableStateOf(false) }
     val press by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "tab-press",
     )
     val nearness = (1f - abs(position() - index)).coerceIn(0f, 1f)
     val tint = lerp(idleColor, selectedColor, nearness)
+    val iconScale = 1f + 0.06f * nearness
     Column(
         modifier = Modifier
             .width(ItemWidth)
@@ -232,7 +245,7 @@ private fun TabCell(
                         tryAwaitRelease()
                         pressed = false
                     },
-                    onTap = { onClick() },
+                    onTap = { latestOnClick() },
                 )
             }
             .graphicsLayer {
@@ -248,7 +261,11 @@ private fun TabCell(
             tint = tint,
             modifier = Modifier
                 .size(24.dp)
-                .offset(y = (-1).dp * nearness),
+                .offset(y = (-1).dp * nearness)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
         )
         Text(
             text = item.label,

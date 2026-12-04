@@ -44,6 +44,8 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
     private static final String SHADER = "uniform float2 size;\n" + FIELD
         + "half4 main(float2 xy) {\n"
         + "  float3 col = field(xy / size.y);\n"
+        + "  float d = (xy.y / max(size.y, 1.0) - 0.45) * 1.8;\n"
+        + "  col *= clamp(1.0 - 0.14 * d * d, 0.82, 1.0);\n"
         + "  float n = fract(sin(dot(xy, float2(12.9898, 78.233))) * 43758.5453);\n"
         + "  return half4(half3(col + (n - 0.5) / 255.0), 1.0);\n"
         + "}\n";
@@ -241,9 +243,10 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
         if (w == 0 || h == 0) return;
         float k = 1f;
         if (blendStart != 0) {
-            k = Math.min(1f, (SystemClock.uptimeMillis() - blendStart) / 900f);
+            k = Math.min(1f, (SystemClock.uptimeMillis() - blendStart) / 1100f);
             if (k >= 1f) blendStart = 0;
-            k = k * k * (3 - 2 * k);
+            // Quintic smootherstep for silky track-to-track colour transitions.
+            k = k * k * k * (k * (k * 6f - 15f) + 10f);
         }
         for (int i = 0; i < 5; i++) for (int j = 0; j < 3; j++) now[i][j] = from[i][j] + (to[i][j] - from[i][j]) * k;
         if (shader == null || node == null || !canvas.isHardwareAccelerated()) {

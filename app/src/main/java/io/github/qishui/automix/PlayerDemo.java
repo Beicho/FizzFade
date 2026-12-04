@@ -67,6 +67,7 @@ final class PlayerDemo {
         LyricsModel demoLyrics = LyricsDemo.model();
         long demoTotal = demoLyrics.lines[demoLyrics.lines.length - 1].end + 2500;
         long[] demoOrigin = {android.os.SystemClock.elapsedRealtime()};
+        long[] pausedAt = {0L};
 
         LinearLayout title = new LinearLayout(activity);
         title.setOrientation(LinearLayout.VERTICAL);
@@ -156,12 +157,15 @@ final class PlayerDemo {
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable tick = new Runnable() {
             @Override public void run() {
-                if (playing[0]) seek.setProgress((seek.getProgress() + 2) % 1000);
-                long t = android.os.SystemClock.elapsedRealtime() - demoOrigin[0];
-                if (t > demoTotal) { demoOrigin[0] = android.os.SystemClock.elapsedRealtime(); t = 0; }
-                int index = demoLyrics.activeAt(t);
-                if (index >= 0 && demoLyrics.lines[index].kind != LyricsModel.INTERLUDE) shortLyric.show(demoLyrics.lines[index]);
-                if (playing[0]) { shortClock.sample(t, System.nanoTime()); shortLyric.wake(); }
+                if (playing[0]) {
+                    seek.setProgress((seek.getProgress() + 2) % 1000);
+                    long t = android.os.SystemClock.elapsedRealtime() - demoOrigin[0];
+                    if (t > demoTotal) { demoOrigin[0] = android.os.SystemClock.elapsedRealtime(); t = 0; }
+                    int index = demoLyrics.activeAt(t);
+                    if (index >= 0 && demoLyrics.lines[index].kind != LyricsModel.INTERLUDE) shortLyric.show(demoLyrics.lines[index]);
+                    shortClock.sample(t, System.nanoTime());
+                    shortLyric.wake();
+                }
                 handler.postDelayed(this, 50);
             }
         };
@@ -177,7 +181,15 @@ final class PlayerDemo {
         };
         cover.setOnClickListener(v -> {
             playing[0] = !playing[0];
+            long nowMs = android.os.SystemClock.elapsedRealtime();
+            if (!playing[0]) {
+                pausedAt[0] = nowMs - demoOrigin[0];
+            } else {
+                demoOrigin[0] = nowMs - pausedAt[0];
+            }
             skin.playing(playing[0]);
+            shortClock.playing(playing[0], System.nanoTime());
+            shortLyric.wake();
             LocalDiagnostics.event(activity, "player_demo_toggle", "playing=" + playing[0]);
         });
         dialog.setContentView(root);
@@ -188,7 +200,11 @@ final class PlayerDemo {
             handler.post(tick);
             handler.postDelayed(capture, 1500);
         });
-        dialog.setOnDismissListener(x -> { handler.removeCallbacks(tick); skin.detach(); });
+        dialog.setOnDismissListener(x -> {
+            handler.removeCallbacks(tick);
+            handler.removeCallbacks(capture);
+            skin.detach();
+        });
         Window window = dialog.getWindow();
         if (window != null) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         dialog.show();

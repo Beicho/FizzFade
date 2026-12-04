@@ -119,7 +119,7 @@ private fun StatusHero(status: ModuleStatus, onClick: () -> Unit) {
         cornerRadius = 22.dp,
         onClick = onClick,
         showIndication = true,
-        pressFeedbackType = PressFeedbackType.Tilt,
+        pressFeedbackType = PressFeedbackType.Sink,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(

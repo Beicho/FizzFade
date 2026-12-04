@@ -195,9 +195,9 @@ fun RollingNumber(value: Int, fontSize: TextUnit, color: Color, modifier: Modifi
         modifier = modifier,
         transitionSpec = {
             val up = targetState > initialState
-            (slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { if (up) it else -it } +
-                fadeIn(spring(stiffness = Spring.StiffnessMediumLow))) togetherWith
-                (slideOutVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)) { if (up) -it else it } +
+            (slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) { if (up) it else -it } +
+                fadeIn(spring(stiffness = Spring.StiffnessMedium))) togetherWith
+                (slideOutVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)) { if (up) -it else it } +
                     fadeOut(spring(stiffness = Spring.StiffnessMedium))) using SizeTransform(clip = false)
         },
         label = "rolling-number",

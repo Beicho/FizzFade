@@ -35,7 +35,6 @@ final class PlayerSkin implements Choreographer.FrameCallback {
     private ViewOutlineProvider savedOutline;
     private boolean savedClip;
     private float savedElevation, savedScaleX, savedScaleY;
-    private final int[] at = new int[2];
 
     private final ViewTreeObserver.OnPreDrawListener sync = this::sync;
     private ViewTreeObserver syncing;
@@ -44,6 +43,9 @@ final class PlayerSkin implements Choreographer.FrameCallback {
     private final View.OnAttachStateChangeListener scope = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View v) { startSync(v); }
         @Override public void onViewDetachedFromWindow(View v) { stopSync(); }
+    };
+    private final View.OnLayoutChangeListener coverLayout = (view, l, t, r, b, ol, ot, or, ob) -> {
+        if (attached && coverOn && ((r - l) != (or - ol) || (b - t) != (ob - ot))) apply();
     };
     private final ViewOutlineProvider outline = new ViewOutlineProvider() {
         @Override public void getOutline(View view, Outline out) {
@@ -78,6 +80,7 @@ final class PlayerSkin implements Choreographer.FrameCallback {
             x[0] = playing ? 1f : PAUSED_SCALE; x[1] = radius(playing); x[2] = elevation(playing);
             cover.setOutlineProvider(outline);
             cover.setClipToOutline(true);
+            cover.addOnLayoutChangeListener(coverLayout);
             if (Build.VERSION.SDK_INT >= 28) { cover.setOutlineSpotShadowColor(Color.BLACK); cover.setOutlineAmbientShadowColor(Color.BLACK); }
             apply();
         }
@@ -139,9 +142,9 @@ final class PlayerSkin implements Choreographer.FrameCallback {
             float dt = lastFrame == 0 ? 1f / 120f : Math.min(0.05f, (now - lastFrame) / 1e9f);
             lastFrame = now;
             // Expressive spatial spring for size, a stiffer one for the shape and a soft shadow.
-            boolean moving = PlayerModel.spring(x, v, 0, playing ? 1f : PAUSED_SCALE, 170f, 0.78f, dt, 0.0008f);
-            moving |= PlayerModel.spring(x, v, 1, radius(playing), 260f, 0.9f, dt, 0.05f);
-            moving |= PlayerModel.spring(x, v, 2, elevation(playing), 120f, 1f, dt, 0.05f);
+            boolean moving = PlayerModel.spring(x, v, 0, playing ? 1f : PAUSED_SCALE, 195f, 0.80f, dt, 0.0008f);
+            moving |= PlayerModel.spring(x, v, 1, radius(playing), 280f, 0.92f, dt, 0.05f);
+            moving |= PlayerModel.spring(x, v, 2, elevation(playing), 150f, 1f, dt, 0.05f);
             apply();
             if (moving) { queued = true; Choreographer.getInstance().postFrameCallback(this); }
         } catch (Throwable error) { host.failed("cover", error); }
@@ -167,6 +170,7 @@ final class PlayerSkin implements Choreographer.FrameCallback {
         if (backdrop != null) { root.removeView(backdrop); backdrop = null; }
         if (coverOn) {
             coverOn = false;
+            cover.removeOnLayoutChangeListener(coverLayout);
             cover.setOutlineProvider(savedOutline);
             cover.setClipToOutline(savedClip);
             cover.setElevation(savedElevation);

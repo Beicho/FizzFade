@@ -21,7 +21,7 @@ import android.view.View;
  * view glide sideways to keep the sweep in sight. Draws only; touches go to the host's container.
  */
 final class LyricsShortView extends View implements Choreographer.FrameCallback {
-    private static final long CHANGE_MS = 340;
+    private static final long CHANGE_MS = 380;
 
     /** One laid-out line. */
     private static final class Shown {
@@ -47,7 +47,7 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
     private final LinearGradient edge = new LinearGradient(0, 0, 1, 0, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
     private final Rect visible = new Rect();
     private Shown current, previous;
-    private long changedAt;
+    private long changedAt, previousTime;
     private float scroll, scrollV, previousScroll;
     private boolean attached, queued, parked;
     private long lastFrame;
@@ -68,9 +68,24 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         setClickable(false);
         setFocusable(false);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // Soft horizontal edge fade when long lines scroll sideways.
+        setHorizontalFadingEdgeEnabled(true);
+        setFadingEdgeLength(Math.round(24 * dp));
         // Like LyricsView: the sweep should move at the panel's rate, not at whatever Android 15+'s
         // per-view vote picks from size and update pattern (NORMAL, i.e. 60 Hz, or lower).
         if (android.os.Build.VERSION.SDK_INT >= 35) setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+    }
+
+    @Override protected float getLeftFadingEdgeStrength() {
+        return scroll > 1f ? Math.min(1f, scroll / (20f * dp)) : 0f;
+    }
+
+    @Override protected float getRightFadingEdgeStrength() {
+        Shown s = current;
+        if (s == null) return 0f;
+        float avail = getWidth() - getPaddingLeft() - getPaddingRight();
+        float overflow = s.width - avail - scroll;
+        return overflow > 1f ? Math.min(1f, overflow / (20f * dp)) : 0f;
     }
 
     /** A new current line from the host; the same text again keeps the running sweep. */
@@ -78,6 +93,8 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         if (line == null) return;
         if (current != null && current.line.text.equals(line.text) && current.line.start == line.start) return;
         previous = current;
+        // Preserve the outgoing line's actual sweep progress instead of flashing it 100% lit.
+        previousTime = clock.at(System.nanoTime());
         current = new Shown(line, lit);
         changedAt = SystemClock.uptimeMillis();
         // The outgoing line lifts away from where it was scrolled to, not from its start: a long line
@@ -165,13 +182,21 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         if (LyricsBackdrop.capture(canvas, this)) return;
         long nowMs = SystemClock.uptimeMillis();
         float k = Math.min(1f, (nowMs - changedAt) / (float) CHANGE_MS);
-        float ease = 1f - (1f - k) * (1f - k) * (1f - k);
-        long t = clock.at(System.nanoTime());
-        if (previous != null && k < 1f) draw(canvas, previous, -14 * dp * ease, 1f - ease, Long.MAX_VALUE, previousScroll);
-        if (current != null) draw(canvas, current, 14 * dp * (1f - ease), previous == null ? 1f : ease, t, scroll);
+        float inv = 1f - k;
+        // Strong ease-out (quartic) for snappy line handoff with a soft settle.
+        float ease = 1f - inv * inv * inv * inv;
+        long t = clock.at(lastFrame == 0 ? System.nanoTime() : lastFrame);
+        if (previous != null && k < 1f) {
+            draw(canvas, previous, -14 * dp * ease, 1f - ease, 1f - 0.04f * ease, previousTime, previousScroll);
+        }
+        if (current != null) {
+            float inAlpha = previous == null ? 1f : ease;
+            float inScale = previous == null ? 1f : 0.96f + 0.04f * ease;
+            draw(canvas, current, 14 * dp * (1f - ease), inAlpha, inScale, t, scroll);
+        }
     }
 
-    private void draw(Canvas canvas, Shown s, float dy, float alpha, long t, float scrollX) {
+    private void draw(Canvas canvas, Shown s, float dy, float alpha, float scale, long t, float scrollX) {
         if (alpha <= 0.01f) return;
         Paint.FontMetrics fm = lit.getFontMetrics();
         float mainH = fm.descent - fm.ascent;
@@ -183,13 +208,14 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         float left = getPaddingLeft();
         int saved = canvas.save();
         canvas.clipRect(left, 0, getWidth() - getPaddingRight(), getHeight());
+        canvas.scale(scale, scale, left, top + mainH / 2f);
         canvas.translate(left - scrollX, 0);
         int a = Math.round(alpha * 255);
         dim.setAlpha(Math.round(0.38f * a));
         canvas.drawText(s.line.text, 0, base, dim);
         float x = sweep(s, t);
         if (x > 0) {
-            float feather = 18 * dp;
+            float feather = 22 * dp;
             edgeMatrix.setScale(feather, 1);
             edgeMatrix.postTranslate(x - feather / 2f, 0);
             edge.setLocalMatrix(edgeMatrix);
@@ -208,7 +234,10 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
                 s.fitted = trans.measureText(tr) > avail ? android.text.TextUtils.ellipsize(tr, trans, avail, android.text.TextUtils.TruncateAt.END).toString() : tr;
                 s.fittedFor = avail;
             }
+            int trSaved = canvas.save();
+            canvas.scale(scale, scale, left, top + mainH / 2f);
             canvas.drawText(s.fitted, left, top + mainH + 4 * dp - tm.ascent, trans);
+            canvas.restoreToCount(trSaved);
         }
     }
 }
