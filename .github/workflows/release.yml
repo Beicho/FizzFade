@@ -73,10 +73,9 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.FIZZFADE_KEYSTORE_PASSWORD }}
           SIGNING_KEY_PASSWORD: ${{ secrets.FIZZFADE_KEY_PASSWORD }}
           SIGNING_ALIAS: ${{ secrets.FIZZFADE_KEY_ALIAS }}
-          RELEASE_CERT_SHA256: 023f461bf41edf1f5b5ca5bc024fd819a3219d661adffc6494423dff9a0867d1
+          RELEASE_CERT_SHA256: 1e9a31f54aa75184e44c20d5b676efa25bf832bcc67ebd0b8fd88b852fbb4742
         run: |
           if [[ -z "$KEYSTORE_BASE64" || -z "$SIGNING_STORE_PASSWORD" || -z "$SIGNING_ALIAS" ]]; then
-            ./gradlew :app:assembleRelease
             echo "::error::Configure the release signing secrets listed in docs/RELEASE.md"
             exit 1
           fi
