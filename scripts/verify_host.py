@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read raw DEX declarations (not JADX aliases) and check this adapter's contract.
 
-Both official builds this module supports pass: 21.6.0 and 21.8.0. Their only contract
-difference is the wrapper's player accessor pair, checked per build at the end.
+Official builds verified by SHA-256: 21.6.0, 21.8.0, and 22.1.0 (plus 22.0.0 shape compatibility).
+Obfuscated methods that shift across builds (wrapper accessors, pre-render trigger, kit getter,
+executor submit, provider discard) are verified by their unique type shape, matching HostBridge.
 """
 import argparse
 import hashlib
@@ -12,10 +13,11 @@ import struct
 import zipfile
 from pathlib import Path
 
-# sha256 -> official build name; the module supports both, so either one passes.
+# sha256 -> official build name; any verified official build passes.
 EXPECTED_SHA256 = {
     "09da4d38716e8d0fb2b5cbaa8d6454a88f9b657f6a7a38facd283bacb204ae22": "21.6.0",
     "edb0cc9cac46c234d8b3879e0f52a5cb987351e6aa69e40d2a4d5e2a5f144676": "21.8.0",
+    "12dfe2b073a4ba346439fcb56907254db0ecf8e32e3be2086d81cd822c24f5cb": "22.1.0",
 }
 P = "com.luna.common.player."
 B = "com.luna.biz.playing.player.bach."
@@ -115,7 +117,6 @@ def main():
         B + "MediaPlayerFactory": ["a(" + desc(P + "bach.IInnerPlayerController") + desc(P + "mediaplayer.MediaPlayerConfig") + ")" + media, "d()Z"],
         B + "prerender.PreRenderSettingsConfig": ["F()Z"],
         B + "prerender.MediaPlayerWrapper": [
-            "c3(" + desc(P + "prerender.PreRenderTrigger") + playable + ")Z",
             "onPlaybackTimeChanged(" + playable + "J)V", "onPlaybackTimeChangedFast(" + playable + "J)V",
             "onRenderStart(" + playable + ")V", "triggerPreRender(" + desc(P + "prerender.PreRenderTrigger") + playable + ")V",
             "play(" + reason + ")Z", "isPlaying()Z", "getPlaybackSpeed()F", "seekToTime(J" + desc(P + "mediaplayer.seek.SeekContext") + ")V",
@@ -125,8 +126,8 @@ def main():
             "isRealPlaying()Z", "getNextQueueItem()" + desc(P + "queue.api.IQueueItem"),
             "getCurrentQueueLoopMode()" + desc(P + "queue.mode.QueueLoopMode"), "getSelectedSleepTimeS()Ljava/lang/Long;",
             "getLeftSleepTimeData()" + desc(P + "SleepTimeData"), "changeToNextQueueItem(" + reason + ")Z", "play(" + reason + ")Z"],
-        P + "executor.IPlayerThreadExecutor": ["X(Ljava/lang/Runnable;)V"],
-        P + "mediaplayer.impl.MediaPlayer": ["k3()" + desc(P + "kit.impl.TTMediaPlayer"), "getPlayable()" + playable,
+        P + "executor.IPlayerThreadExecutor": [],
+        P + "mediaplayer.impl.MediaPlayer": ["getPlayable()" + playable,
             "isPrepared()Z", "getRealMediaResType()" + desc(P + "mediaplayer.MediaResType"),
             "getAVInfo(" + desc(P + "mediaplayer.PlayerSubType") + ")" + desc(P + "kit.api.AVInfo"),
             "getPlaybackTime()I", "getDuration()I", "isPlaying()Z",
@@ -154,7 +155,7 @@ def main():
         "com.ss.ttm.player.AJVoice": ["write([BIII)I", "write([BIIIJ)I", "write(III)I", "setPlaybackSpeed(F)I"],
         "com.ss.ttm.player.PlaybackParams": ["<init>()V", "setSpeed(F)Lcom/ss/ttm/player/PlaybackParams;", "setPitch(F)Lcom/ss/ttm/player/PlaybackParams;", "getSpeed()F", "getPitch()F"],
         "com.ss.ttvideoengine.SeekCompletionListener": ["onCompletion(Z)V"],
-        P + "mediaplayer.api.IMediaPlayerProvider": ["A0(" + desc(P + "mediaplayer.api.PreRenderDiscardReason") + ")V"],
+        P + "mediaplayer.api.IMediaPlayerProvider": [],
     })
     found = {}
     wanted = set(fields) | set(methods)
@@ -172,14 +173,46 @@ def main():
                     checked.append(label)
                 else:
                     failures.append(label)
-    # 21.8.0 renamed the wrapper's player accessors once: current/upcoming are G2/H2 there and H2/I2
-    # before. Only the new build has a zero-argument G2 (21.6.0's argument-taking G2 is another
-    # method), so its presence selects the pair.
+    # Shape-resolved obfuscated methods (matching HostBridge):
+    # 1. MediaPlayerWrapper: exactly 2 zero-arg ()IMediaPlayer accessors (current, upcoming) + 1 (PreRenderTrigger, IPlayable)Z
     wrapper = found.get(B + "prerender.MediaPlayerWrapper", {}).get("methods", [])
-    accessors = ["G2()" + media, "H2()" + media] if "G2()" + media in wrapper else ["H2()" + media, "I2()" + media]
-    for signature in accessors:
-        label = B + "prerender.MediaPlayerWrapper#" + signature
-        (checked if signature in wrapper else failures).append(label)
+    wrapper_accessors = [m for m in wrapper if m.endswith("()" + media)]
+    if len(wrapper_accessors) == 2:
+        checked.extend(B + "prerender.MediaPlayerWrapper#" + m for m in wrapper_accessors)
+    else:
+        failures.append(B + "prerender.MediaPlayerWrapper#()IMediaPlayer count=" + str(len(wrapper_accessors)))
+    pre_sig = "(" + desc(P + "prerender.PreRenderTrigger") + playable + ")Z"
+    pre_hits = [m for m in wrapper if m.endswith(pre_sig)]
+    if len(pre_hits) == 1:
+        checked.append(B + "prerender.MediaPlayerWrapper#" + pre_hits[0])
+    else:
+        failures.append(B + "prerender.MediaPlayerWrapper#*" + pre_sig + " count=" + str(len(pre_hits)))
+
+    # 2. IPlayerThreadExecutor: exactly 1 non-remove (Runnable)V
+    exec_methods = found.get(P + "executor.IPlayerThreadExecutor", {}).get("methods", [])
+    exec_hits = [m for m in exec_methods if m.endswith("(Ljava/lang/Runnable;)V") and not m.startswith("remove(")]
+    if len(exec_hits) == 1:
+        checked.append(P + "executor.IPlayerThreadExecutor#" + exec_hits[0])
+    else:
+        failures.append(P + "executor.IPlayerThreadExecutor#*(Runnable)V count=" + str(len(exec_hits)))
+
+    # 3. MediaPlayer: exactly 1 ()TTMediaPlayer
+    mp_methods = found.get(P + "mediaplayer.impl.MediaPlayer", {}).get("methods", [])
+    kit_sig = "()" + desc(P + "kit.impl.TTMediaPlayer")
+    kit_hits = [m for m in mp_methods if m.endswith(kit_sig)]
+    if len(kit_hits) == 1:
+        checked.append(P + "mediaplayer.impl.MediaPlayer#" + kit_hits[0])
+    else:
+        failures.append(P + "mediaplayer.impl.MediaPlayer#*" + kit_sig + " count=" + str(len(kit_hits)))
+
+    # 4. IMediaPlayerProvider: exactly 1 (PreRenderDiscardReason)V
+    prov_methods = found.get(P + "mediaplayer.api.IMediaPlayerProvider", {}).get("methods", [])
+    disc_sig = "(" + desc(P + "mediaplayer.api.PreRenderDiscardReason") + ")V"
+    disc_hits = [m for m in prov_methods if m.endswith(disc_sig)]
+    if len(disc_hits) == 1:
+        checked.append(P + "mediaplayer.api.IMediaPlayerProvider#" + disc_hits[0])
+    else:
+        failures.append(P + "mediaplayer.api.IMediaPlayerProvider#*" + disc_sig + " count=" + str(len(disc_hits)))
     if sha not in EXPECTED_SHA256:
         failures.append("APK SHA-256 is not one of the official analyzed builds")
     report = {"apk_sha256": sha, "apk_build": EXPECTED_SHA256.get(sha, "unknown"),

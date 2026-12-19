@@ -5,21 +5,24 @@ import java.lang.reflect.Method;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
-/** Exact adapter for the official 21.6.0 / 21.8.0 APKs. No heuristic hooks. */
+/** Exact adapter for official 21.6.0 / 21.8.0 / 22.0.0 / 22.1.0 APKs. Fail-closed shape checks. */
 final class HostBridge {
-    static final String VERSION_LEGACY = "21.6.0", VERSION_LATEST = "21.8.0";
-    static final long VERSION_CODE_LEGACY = 100216030L, VERSION_CODE_LATEST = 100218030L;
+    static final String VERSION_21_6 = "21.6.0", VERSION_21_8 = "21.8.0", VERSION_22_0 = "22.0.0", VERSION_22_1 = "22.1.0";
+    static final long VERSION_CODE_21_6 = 100216030L, VERSION_CODE_21_8 = 100218030L,
+        VERSION_CODE_22_0 = 100220030L, VERSION_CODE_22_1 = 100221030L;
 
     static boolean supported(String versionName, long versionCode) {
-        return (VERSION_LEGACY.equals(versionName) && versionCode == VERSION_CODE_LEGACY)
-            || (VERSION_LATEST.equals(versionName) && versionCode == VERSION_CODE_LATEST);
+        return (VERSION_21_6.equals(versionName) && versionCode == VERSION_CODE_21_6)
+            || (VERSION_21_8.equals(versionName) && versionCode == VERSION_CODE_21_8)
+            || (VERSION_22_0.equals(versionName) && versionCode == VERSION_CODE_22_0)
+            || (VERSION_22_1.equals(versionName) && versionCode == VERSION_CODE_22_1);
     }
 
     final Class<?> wrapperClass, innerClass, factoryClass, engineClass;
-    /** The host build behind this loader; 21.8.0 renamed the wrapper's player accessors once. */
+    /** The host build behind this loader (e.g. 21.6.0, 21.8.0, 22.0.0, 22.1.0). */
     final String hostBuild;
-    final Method factoryCreate, current, upcoming, kit, execute, setVolume, release, stop, pause, play, requestPreRender, automaticPageRoute;
-    final Field engineField, streamField, interceptorField, factoryType;
+    final Method factoryCreate, current, upcoming, kit, execute, setVolume, release, stop, pause, play, requestPreRender, automaticPageRoute, discardPreRender;
+    final Field engineField, streamField, interceptorField, factoryType, providerField;
     final Object reason, trigger, preRenderType, mainType, unconsumedAutomaticResult;
     final Method getMediaType;
     /** TTVideoEngine.getPlaybackState(): 0 stopped, 1 playing, 2 paused, 3 error. */
@@ -35,6 +38,10 @@ final class HostBridge {
     final Method mediaPlay, mediaPause, engineState;
 
     HostBridge(ClassLoader loader) throws ReflectiveOperationException {
+        this(loader, null);
+    }
+
+    HostBridge(ClassLoader loader, String detectedVersion) throws ReflectiveOperationException {
         wrapperClass = cls(loader, "com.luna.biz.playing.player.bach.prerender.MediaPlayerWrapper");
         innerClass = cls(loader, "com.luna.biz.playing.player.bach.InnerPlayer");
         factoryClass = cls(loader, "com.luna.biz.playing.player.bach.MediaPlayerFactory");
@@ -51,22 +58,28 @@ final class HostBridge {
         Class<?> innerApi = cls(loader, "com.luna.common.player.bach.IInnerPlayerController");
         Class<?> config = cls(loader, "com.luna.common.player.mediaplayer.MediaPlayerConfig");
         Class<?> executor = cls(loader, "com.luna.common.player.executor.IPlayerThreadExecutor");
+        Class<?> triggerType = cls(loader, "com.luna.common.player.prerender.PreRenderTrigger");
+        Class<?> discardReason = cls(loader, "com.luna.common.player.mediaplayer.api.PreRenderDiscardReason");
         factoryCreate = method(factoryClass, "a", innerApi, config);
-        // 21.8.0 renamed this pair once: current/upcoming are G2/H2 there and H2/I2 in 21.6.0.
-        // Only the new build has a zero-argument G2 (21.6.0's G2 takes arguments), so it tells them apart.
-        boolean renamed = false;
-        try { wrapperClass.getDeclaredMethod("G2"); renamed = true; }
-        catch (NoSuchMethodException legacy) { }
-        current = method(wrapperClass, renamed ? "G2" : "H2");
-        upcoming = method(wrapperClass, renamed ? "H2" : "I2");
-        if (current.getReturnType().isPrimitive() || upcoming.getReturnType().isPrimitive()
-            || current.getReturnType() != upcoming.getReturnType()) {
-            throw new NoSuchMethodException("Host player accessors changed");
+        // MediaPlayerWrapper has exactly two zero-arg player accessors returning IMediaPlayer (in
+        // declaration order: current first, upcoming second; H2/I2 in 21.6, G2/H2 in 21.8, M2/N2 in 22.1).
+        Method[] accessors = mediaAccessors(wrapperClass, media);
+        current = accessors[0];
+        upcoming = accessors[1];
+        requestPreRender = uniqueMethod(wrapperClass, boolean.class, null, triggerType, playable);
+        kit = uniqueMethod(media, kitClass, null);
+        execute = uniqueMethod(executor, void.class, "remove", Runnable.class);
+        providerField = field(wrapperClass, "z");
+        discardPreRender = uniqueMethod(providerField.getType(), void.class, null, discardReason);
+        if (detectedVersion != null && !detectedVersion.isEmpty()) {
+            hostBuild = detectedVersion;
+        } else if ("H2".equals(current.getName()) && "I2".equals(upcoming.getName())) {
+            hostBuild = VERSION_21_6;
+        } else if ("G2".equals(current.getName()) && "H2".equals(upcoming.getName())) {
+            hostBuild = VERSION_21_8;
+        } else {
+            hostBuild = VERSION_22_1;
         }
-        hostBuild = renamed ? VERSION_LATEST : VERSION_LEGACY;
-        requestPreRender = method(wrapperClass, "c3", cls(loader, "com.luna.common.player.prerender.PreRenderTrigger"), playable);
-        kit = method(media, "k3");
-        execute = method(executor, "X", Runnable.class);
         setVolume = method(engineClass, "setVolume", float.class, float.class);
         release = method(engineClass, "release");
         stop = method(engineClass, "stop");
@@ -122,6 +135,57 @@ final class HostBridge {
         Method method = type.getDeclaredMethod(name, args);
         method.setAccessible(true);
         return method;
+    }
+
+    /** Finds the single non-static, non-synthetic method on {@code type} matching exact return and parameter types. */
+    private static Method uniqueMethod(Class<?> type, Class<?> returnType, String excludeName, Class<?>... args) throws NoSuchMethodException {
+        Method hit = null;
+        for (Method m : type.getDeclaredMethods()) {
+            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) || m.isSynthetic() || m.isBridge()) continue;
+            if (excludeName != null && excludeName.equals(m.getName())) continue;
+            if (m.getReturnType() != returnType) continue;
+            if (!java.util.Arrays.equals(m.getParameterTypes(), args)) continue;
+            if (hit != null) throw new NoSuchMethodException("Ambiguous method on " + type.getSimpleName() + ": " + hit.getName() + " / " + m.getName());
+            hit = m;
+        }
+        if (hit == null) throw new NoSuchMethodException("Missing method on " + type.getSimpleName() + " returning " + returnType.getSimpleName());
+        hit.setAccessible(true);
+        return hit;
+    }
+
+    /** Finds the pair of zero-arg player accessors (current, upcoming) on {@code MediaPlayerWrapper}. */
+    private static Method[] mediaAccessors(Class<?> wrapper, Class<?> mediaImpl) throws NoSuchMethodException {
+        java.util.List<Method> hits = new java.util.ArrayList<>();
+        for (Method m : wrapper.getDeclaredMethods()) {
+            if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) || m.isSynthetic() || m.isBridge()) continue;
+            if (m.getParameterCount() != 0) continue;
+            Class<?> ret = m.getReturnType();
+            if (ret.isPrimitive() || ret == Object.class || !ret.isAssignableFrom(mediaImpl)) continue;
+            if (!ret.getName().endsWith("MediaPlayer")) continue;
+            m.setAccessible(true);
+            hits.add(m);
+        }
+        if (hits.size() != 2 || hits.get(0).getReturnType() != hits.get(1).getReturnType()) {
+            throw new NoSuchMethodException("Host player accessors changed (found " + hits.size() + ")");
+        }
+        hits.sort((a, b) -> Long.compare(r8Rank(a.getName()), r8Rank(b.getName())));
+        return new Method[] {hits.get(0), hits.get(1)};
+    }
+
+    /** Exact R8 sequential short-name rank: a..z, A..Z, then a0..Z0, a1..Z1, a2..Z2, ... */
+    private static long r8Rank(String name) {
+        if (name == null || name.isEmpty()) return Long.MAX_VALUE;
+        char first = name.charAt(0);
+        int letter = first >= 'a' && first <= 'z' ? (first - 'a')
+            : (first >= 'A' && first <= 'Z' ? 26 + (first - 'A') : -1);
+        if (letter < 0) return Long.MAX_VALUE;
+        if (name.length() == 1) return letter;
+        try {
+            long num = Long.parseLong(name.substring(1));
+            return 52L + num * 52L + letter;
+        } catch (NumberFormatException ignored) {
+            return Long.MAX_VALUE;
+        }
     }
 
     private static Field field(Class<?> type, String name) throws NoSuchFieldException {
@@ -262,10 +326,10 @@ final class HostBridge {
     void discardIntro(Object wrapper, Object expectedEngine) throws Exception {
         Object next = upcoming(wrapper);
         if (next == null || nativeEngine(next) != expectedEngine) return;
-        Object provider = field(wrapperClass, "z").get(wrapper);
+        Object provider = providerField.get(wrapper);
         if (provider == null) throw new IllegalStateException("Missing pre-render provider");
         Object discard = field(cls(wrapperClass.getClassLoader(), "com.luna.common.player.mediaplayer.api.PreRenderDiscardReason$PreRenderUnprepared"), "a").get(null);
-        call(provider, "A0", discard);
+        discardPreRender.invoke(provider, discard);
     }
 
     void gain(Object engine, float left, float right) throws Exception {

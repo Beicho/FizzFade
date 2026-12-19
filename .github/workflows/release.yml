@@ -57,7 +57,9 @@ jobs:
         run: |
           gh release download v0.6.1 --pattern QishuiMusic-21.6.0.apk --dir "$RUNNER_TEMP"
           gh release download v0.6.2 --pattern QishuiMusic-21.8.0.apk --dir "$RUNNER_TEMP"
-          for host_version in 21.6.0 21.8.0; do
+          curl -fsSL -o "$RUNNER_TEMP/QishuiMusic-22.1.0.apk" \
+            "https://lf9-apk.ugapk.cn/package/apk/luna/8986_100221030/luna_43074760a_v8986_100221030_2106_1797244566.apk?v=1797244567"
+          for host_version in 21.6.0 21.8.0 22.1.0; do
             report="$RUNNER_TEMP/host-$host_version.json"
             python3 scripts/verify_host.py "$RUNNER_TEMP/QishuiMusic-$host_version.apk" --output "$report"
             jq -e --arg version "$host_version" '.apk_build == $version' "$report" >/dev/null
@@ -94,9 +96,9 @@ jobs:
             echo "::error::APK signing certificate differs from the expected release certificate"
             exit 1
           fi
-          cp "$RUNNER_TEMP/QishuiMusic-21.8.0.apk" dist/
+          cp "$RUNNER_TEMP/QishuiMusic-22.1.0.apk" dist/
           cd dist
-          sha256sum "$apk" QishuiMusic-21.8.0.apk > SHA256SUMS
+          sha256sum "$apk" QishuiMusic-22.1.0.apk > SHA256SUMS
           sha256sum --check SHA256SUMS
       - name: Create GitHub release
         env:
@@ -106,7 +108,7 @@ jobs:
           tag="v$VERSION"
           title="叠拍 FizzFade $VERSION"
           notes="docs/releases/$VERSION.md"
-          assets=("dist/FizzFade-$VERSION.apk" dist/QishuiMusic-21.8.0.apk dist/SHA256SUMS)
+          assets=("dist/FizzFade-$VERSION.apk" dist/QishuiMusic-22.1.0.apk dist/SHA256SUMS)
 
           existing_sha=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
           if [[ -n "$existing_sha" && "$existing_sha" != "$GITHUB_SHA" ]]; then

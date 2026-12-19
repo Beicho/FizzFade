@@ -33,6 +33,7 @@ public final class HostIntegrationTest {
         final InnerPlayer inner = new InnerPlayer(wrapper);
         final TTVideoEngine old = new TTVideoEngine(), next = new TTVideoEngine();
         final StreamMediaDataSource stream = new StreamMediaDataSource();
+        final HostBridge bridge;
         final MixManager manager;
         Scenario(MediaResType reported, MediaResType source) throws Exception {this(reported,source,true);}
         Scenario(MediaResType reported, MediaResType source, boolean configAvailable) throws Exception {this(reported,source,configAvailable,null);}
@@ -44,7 +45,8 @@ public final class HostIntegrationTest {
             wrapper.current.C = true; // started by the host's fresh-start path
             wrapper.next = new MediaPlayer(new TTMediaPlayer(next, null), new Item("B"), reported, source);
             old.position = 174000; old.play();
-            manager = new MixManager(new HostBridge(getClass().getClassLoader()), diagnostics);
+            bridge = new HostBridge(getClass().getClassLoader());
+            manager = new MixManager(bridge, diagnostics);
             TestRuntime.manager = manager;
             manager.bind(wrapper, inner); manager.bind(wrapper, inner);
             manager.start();
@@ -198,7 +200,7 @@ public final class HostIntegrationTest {
         check(queuedChecks.size()==2 && blockedClock.inner.changes==0,
             "a blocked host executor receives one pending check and one liveness probe, not a growing queue");
         check(blockedClock.event("host_executor_stalled"), "a stalled host player executor is reported");
-        blockedClock.inner.executor=executor;for(Runnable queued:new java.util.ArrayList<>(queuedChecks))executor.X(queued);queuedChecks.clear();Handler.drain();
+        blockedClock.inner.executor=executor;for(Runnable queued:new java.util.ArrayList<>(queuedChecks))blockedClock.bridge.dispatch(blockedClock.inner, queued);queuedChecks.clear();Handler.drain();
         check(blockedClock.inner.realPlayingChecks==1,"a delayed check re-enters the host player looper");
         blockedClock.manager.shutdown();int beforeShutdown=blockedClock.inner.realPlayingChecks;
         blockedClock.advance(10000);blockedClock.manager.progress(blockedClock.wrapper);Handler.drain();
@@ -209,7 +211,7 @@ public final class HostIntegrationTest {
         java.util.List<Runnable> pendingChecks=new java.util.ArrayList<>();
         com.luna.common.player.executor.IPlayerThreadExecutor pendingExecutor=pendingShutdown.inner.executor;
         pendingShutdown.inner.executor=pendingChecks::add;pendingShutdown.advance(1000);
-        pendingShutdown.manager.shutdown();for(Runnable task:pendingChecks)pendingExecutor.X(task);Handler.drain();
+        pendingShutdown.manager.shutdown();pendingShutdown.inner.executor=pendingExecutor;for(Runnable task:pendingChecks)pendingShutdown.bridge.dispatch(pendingShutdown.inner, task);Handler.drain();
         check(pendingShutdown.inner.changes==0 && pendingShutdown.inner.realPlayingChecks==0,
             "a host work item queued before shutdown cannot touch the player afterwards");
 

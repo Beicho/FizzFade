@@ -14,7 +14,7 @@ import de.robv.android.xposed.XposedBridge;
 
 /** LSPosed + logcat always; bounded retrying IPC once an application context exists. */
 final class HostDiagnostics {
-    static final String VERSION = "0.7.0";
+    static final String VERSION = "0.7.1";
     private final ArrayDeque<String> pending = new ArrayDeque<>();
     private final Map<String, Long> throttled = new HashMap<>();
     private Context context;

@@ -111,8 +111,11 @@ public final class HookEntry implements IXposedHookLoadPackage, IXposedHookZygot
                 return;
             }
             stage = "host_contract";
-            HostBridge bridge = new HostBridge(loader);
-            diagnostics.event(stage, "宿主反射接口检查通过");
+            HostBridge bridge = new HostBridge(loader, info.versionName);
+            diagnostics.event(stage, "宿主反射接口检查通过 build=" + bridge.hostBuild
+                + " accessors=" + bridge.current.getName() + "/" + bridge.upcoming.getName()
+                + " pre=" + bridge.requestPreRender.getName() + " kit=" + bridge.kit.getName()
+                + " exec=" + bridge.execute.getName() + " discard=" + bridge.discardPreRender.getName());
             manager = new MixManager(bridge, diagnostics);
             MixManager mix = manager;
             ThreadLocal<WeakReference<Object>> constructing = new ThreadLocal<>();
