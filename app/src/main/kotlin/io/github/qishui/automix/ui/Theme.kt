@@ -65,10 +65,10 @@ fun heroColors(state: io.github.qishui.automix.ModuleStatus.State): HeroColors {
     }
 }
 
-/** Frosted bar material, the values SukiSU/KernelSU ship (blur 20 dp at 35 % input scale). */
+/** Frosted bar material (blur 22 dp at 35 % input scale for luminous liquid glass at high fps). */
 @OptIn(ExperimentalHazeApi::class)
 fun Modifier.barHaze(state: HazeState, style: HazeStyle): Modifier = hazeEffect(state = state, style = style) {
-    blurRadius = 20.dp
+    blurRadius = 22.dp
     inputScale = HazeInputScale.Fixed(0.35f)
     noiseFactor = 0f
     forceInvalidateOnPreDraw = false

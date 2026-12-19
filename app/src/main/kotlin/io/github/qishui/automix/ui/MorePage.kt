@@ -132,8 +132,8 @@ fun MorePage(store: SettingsStore, bottomPadding: Dp) {
                     onCheckedChange = { store.updateMonet(it) },
                 )
                 SuperSwitch(
-                    title = "毛玻璃",
-                    summary = if (android.os.Build.VERSION.SDK_INT >= 31) "顶栏和底栏透出页面，关闭省电" else "需要 Android 12 及以上",
+                    title = "液态玻璃效果",
+                    summary = if (android.os.Build.VERSION.SDK_INT >= 31) "底栏与顶栏呈现高光描边与实时模糊，关闭省电" else "需要 Android 12 及以上",
                     startAction = { IconTile(MiuixIcons.Layers, Tint.Indigo) },
                     checked = store.blur,
                     onCheckedChange = { store.updateBlur(it) },

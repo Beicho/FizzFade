@@ -19,6 +19,8 @@ public final class TabTest {
         rubberBandIsBoundedAndSettles();
         hiddenSelectionFadesBubble();
         heldBubbleStopsSpringing();
+        flickProjectsToNextTab();
+        edgeDragLeansAndSettles();
         System.out.println("TabTest: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -210,6 +212,32 @@ public final class TabTest {
         m.up();
         float t = settle(m, 120f, null);
         check("released, it settles (" + t + "s)", t > 0f && !m.springing && m.press == 0f);
+    }
+
+    static void flickProjectsToNextTab() {
+        TabMotion m = new TabMotion();
+        m.layout(4, 1000f, 12f);
+        m.jump(0);
+        m.down(0.05f);
+        // Fast rightward flick stopping just before the 0.5 midpoint: momentum projects it to tab 1.
+        for (int i = 1; i <= 8; i++) { m.drag(0.05f + i * 0.05f, 15f); m.step(1f / 120f); }
+        int chosen = m.up();
+        check("fast flick before midpoint projects to next tab (" + chosen + ")", chosen == 1);
+        float t = settle(m, 120f, null);
+        check("flick settles cleanly on projected tab (" + t + "s)", t > 0f && t < 1f && m.value == 1f && m.press == 0f);
+    }
+
+    static void edgeDragLeansAndSettles() {
+        TabMotion m = new TabMotion();
+        m.layout(3, 900f, 12f);
+        m.jump(2);
+        m.down(2f);
+        for (int i = 0; i < 20; i++) { m.drag(2.6f, 8f); m.step(1f / 120f); }
+        check("dragging past last tab leans gently (" + m.lean + ")", m.lean > 0.02f && m.lean <= 0.085f && m.target == 2f);
+        int chosen = m.up();
+        check("edge release stays on last tab", chosen == 2);
+        settle(m, 120f, null);
+        check("edge lean springs back to zero", m.lean == 0f && m.value == 2f);
     }
 
     private static void check0(boolean ok) { if (!ok) { failed++; System.out.println("FAIL: NaN in motion"); } }

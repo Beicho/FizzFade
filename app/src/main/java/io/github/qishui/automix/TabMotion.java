@@ -27,17 +27,19 @@ final class TabMotion {
     float scaleX = 1f, scaleY = 1f;
     /** Smoothed speed in tab ranges per second (signed). */
     float velocity;
-    /** The capsule's rubber-band shift toward a drag, in px. */
+    /** The capsule's rubber-band shift toward a drag or tap impulse, in px. */
     float panel;
     /** Interactive highlight: strength 0..1. */
     float glow;
     /** 1 while some capsule tab is selected, fades to 0 when the selection leaves the capsule. */
     float shown = 1f;
+    /** Soft edge lean (in fractional tab units) when dragging past the first or last tab. */
+    float lean;
     /** Whether the last {@link #step} moved any spring (a held, motionless bubble only keeps time). */
     boolean springing;
 
-    private float valueV, pressV, scaleXV, scaleYV, velocityV, panelV, glowV, shownV;
-    private float drift, maxPanel = 1f, width = 1f, held;
+    private float valueV, pressV, scaleXV, scaleYV, velocityV, panelV, glowV, shownV, leanV;
+    private float drift, maxPanel = 1f, width = 1f, held, dragVel, lastTarget, rawOver;
     private int count = 1;
     private boolean lifted, dragging, releasing, placed, visible = true;
 
@@ -55,8 +57,8 @@ final class TabMotion {
 
     /** First placement or a re-layout: no animation. */
     void jump(int index) {
-        value = target = clamp(index);
-        valueV = velocity = velocityV = 0f;
+        value = target = lastTarget = clamp(index);
+        valueV = velocity = velocityV = dragVel = lean = leanV = rawOver = 0f;
         placed = true;
     }
 
@@ -68,8 +70,16 @@ final class TabMotion {
     /** A tap or a selection made elsewhere: lift, glide to {@code index}, drop near it. */
     void select(int index) {
         if (!placed) { jump(index); return; }
+        float next = clamp(index);
+        float delta = next - value;
         dragging = false;
-        target = clamp(index);
+        dragVel = 0f;
+        rawOver = 0f;
+        target = lastTarget = next;
+        // A subtle capsule recoil impulse in the direction of a tab jump makes taps feel physical.
+        if (Math.abs(delta) >= 0.5f && maxPanel > 0f) {
+            panelV += Math.signum(delta) * Math.min(1.5f, Math.abs(delta)) * maxPanel * 3.4f;
+        }
         lift();
         releasing = true;
     }
@@ -80,23 +90,35 @@ final class TabMotion {
         dragging = true;
         releasing = false;
         drift = 0f;
-        target = clamp(at);
+        dragVel = 0f;
+        float c = clamp(at);
+        rawOver = at - c;
+        target = lastTarget = c;
         lift();
     }
 
     /** Finger moved to fractional index {@code at}, {@code dx} px since the last event. */
     void drag(float at, float dx) {
         if (!dragging) return;
-        target = clamp(at);
+        float c = clamp(at);
+        rawOver = at - c;
+        target = c;
         drift += dx;
     }
 
-    /** Finger up: settles on the nearest tab and returns it. */
+    /** Finger up: projects flick momentum (Apple Fluid Interfaces) and settles on the target tab. */
     int up() {
-        int index = Math.round(clamp(target));
+        float projected = clamp(target + Math.max(-0.62f, Math.min(0.62f, dragVel * 0.085f)));
+        int index = Math.round(projected);
         dragging = false;
         drift = 0f;
-        target = index;
+        rawOver = 0f;
+        // Seamless velocity handoff from finger to settle spring when flicking toward the landing tab.
+        if (Math.signum(dragVel) == Math.signum(index - value) && Math.abs(dragVel) > Math.abs(valueV)) {
+            valueV = valueV * 0.4f + dragVel * 0.6f;
+        }
+        dragVel = 0f;
+        target = lastTarget = index;
         releasing = true;
         return index;
     }
@@ -105,7 +127,9 @@ final class TabMotion {
     void cancel(int selected) {
         dragging = false;
         drift = 0f;
-        if (selected >= 0) target = clamp(selected);
+        dragVel = 0f;
+        rawOver = 0f;
+        if (selected >= 0) target = lastTarget = clamp(selected);
         releasing = true;
     }
 
@@ -116,6 +140,13 @@ final class TabMotion {
     /** Index the bubble will settle on. */
     int settling() { return Math.round(clamp(target)); }
 
+    /** Dynamic rim specular angle (degrees): shifts subtly with bubble position and motion. */
+    float lightAngleDeg() {
+        float norm = count > 1 ? (value / (count - 1f)) * 2f - 1f : 0f;
+        float velTilt = Math.max(-1f, Math.min(1f, velocity * 0.45f));
+        return -135f + norm * 8f + velTilt * 10f;
+    }
+
     private void lift() {
         if (!lifted) held = 0f;
         lifted = true;
@@ -123,39 +154,64 @@ final class TabMotion {
 
     private float clamp(float at) { return Math.max(0f, Math.min(count - 1, at)); }
 
+    private static float rubberband(float overshoot, float limit) {
+        float a = Math.abs(overshoot);
+        if (a < 1e-4f) return 0f;
+        return Math.signum(overshoot) * (a * limit * 0.55f) / (limit + 0.55f * a);
+    }
+
     /** Advances by {@code dt} seconds; returns true while anything still moves. */
     boolean step(float dt) {
         dt = Math.max(0f, Math.min(dt, 0.05f));
         if (lifted) held += dt;
-        // Drop once the bubble is close to where it is going (Kyant: 2.5% of the range), but show a
-        // tap on the tab that is already selected for a moment instead of a one-frame flicker.
+        if (dragging && dt > 0f) {
+            float inst = (target - lastTarget) / dt;
+            lastTarget = target;
+            // Fast rise when moving, smooth decay when finger pauses so resting releases don't project.
+            float alpha = 1f - (float) Math.exp(-dt * 26f);
+            dragVel += (inst - dragVel) * alpha;
+            if (Math.abs(dragVel) < 0.02f) dragVel = 0f;
+        }
+        float range = Math.max(1, count - 1);
+        // Drop once the bubble is close to where it is going and calm enough, holding briefly on same-tab taps.
         if (releasing && lifted && !dragging) {
-            float range = Math.max(1, count - 1);
-            if (Math.abs(value - target) < range * 0.025f && held >= HOLD) { lifted = false; releasing = false; }
+            if (Math.abs(value - target) < range * 0.032f && Math.abs(valueV) < range * 1.4f && held >= HOLD) {
+                lifted = false;
+                releasing = false;
+            }
         }
         boolean moving = false;
         float before = value;
-        moving |= spring(0, target, 1000f, 1f, dt, 0.001f);
-        float range = Math.max(1, count - 1);
+        // Tight 1:1 tracking while dragging; silky expressive glide on tap / release.
+        moving |= spring(0, target, dragging ? 860f : 460f, dragging ? 0.96f : 0.88f, dt, 0.001f);
         float raw = dt > 0 ? (value - before) / dt / range : 0f;
-        moving |= spring(1, dragging || lifted && Math.abs(value - target) > 0.001f ? raw : 0f, 300f, 0.5f, dt, 0.01f);
-        // Rest thresholds stop the frames once the change is under ~0.3dp on a 90dp bubble.
-        moving |= spring(2, lifted ? 1f : 0f, 1000f, 1f, dt, 0.003f);
-        moving |= spring(3, lifted ? LIFT : 1f, 250f, 0.6f, dt, 0.004f);
-        moving |= spring(4, lifted ? LIFT : 1f, 250f, 0.7f, dt, 0.004f);
+        moving |= spring(1, dragging || lifted && Math.abs(value - target) > 0.001f ? raw : 0f, 280f, 0.74f, dt, 0.01f);
+        // Press stays in lockstep with scaleX/scaleY so the lens refraction dissolves with the landing.
+        moving |= spring(2, lifted ? 1f : 0f, lifted ? 560f : 340f, 0.95f, dt, 0.003f);
+        moving |= spring(3, lifted ? LIFT : 1f, 340f, 0.68f, dt, 0.004f);
+        moving |= spring(4, lifted ? LIFT : 1f, 380f, 0.76f, dt, 0.004f);
         float fraction = Math.max(-1f, Math.min(1f, drift / width));
         float pull = maxPanel * Math.signum(fraction) * easeOut(Math.abs(fraction));
-        moving |= dragging ? snap(5, pull) : spring(5, 0f, 300f, 1f, dt, 0.05f);
-        moving |= spring(6, dragging || lifted ? 1f : 0f, 300f, 0.5f, dt, 0.004f);
-        moving |= spring(7, visible ? 1f : 0f, 500f, 1f, dt, 0.002f);
+        moving |= dragging ? spring(5, pull, 1800f, 1f, dt, 0.05f) : spring(5, 0f, 340f, 0.78f, dt, 0.05f);
+        if (Math.abs(panel) > maxPanel) { panel = Math.signum(panel) * maxPanel; panelV *= 0.25f; }
+        moving |= spring(6, dragging || lifted ? 1f : 0f, dragging || lifted ? 420f : 260f, 0.92f, dt, 0.004f);
+        moving |= spring(7, visible ? 1f : 0f, 460f, 0.95f, dt, 0.002f);
+        float leanGoal = dragging ? rubberband(rawOver, 0.085f) : 0f;
+        moving |= spring(8, leanGoal, dragging ? 900f : 380f, dragging ? 1f : 0.80f, dt, 0.001f);
         springing = moving;
         return moving || lifted || dragging;
     }
 
-    /** Horizontal stretch from speed, any direction (Kyant's demo leaned only one way). */
-    float stretchX() { return scaleX / (1f - Math.min(STRETCH, Math.abs(velocity) / 10f * 0.75f)); }
+    /** Area-preserving liquid stretch from speed, any direction. */
+    float stretchX() {
+        float s = Math.min(STRETCH, Math.abs(velocity) / 9f);
+        return scaleX / (1f - s * 0.78f);
+    }
 
-    float stretchY() { return scaleY * (1f - Math.min(STRETCH, Math.abs(velocity) / 10f * 0.25f)); }
+    float stretchY() {
+        float s = Math.min(STRETCH, Math.abs(velocity) / 9f);
+        return scaleY * (1f - s * 0.30f);
+    }
 
     /** Ease-out (Compose EaseOut, cubic-bezier(0, 0, 0.58, 1)) approximated by its curve. */
     private static float easeOut(float t) {
@@ -177,12 +233,6 @@ final class TabMotion {
     private static float derivative(float s, float p1, float p2) {
         float u = 1f - s;
         return 3f * u * u * p1 + 6f * u * s * (p2 - p1) + 3f * s * s * (1f - p2);
-    }
-
-    private boolean snap(int which, float goal) {
-        boolean moved = get(which) != goal;
-        set(which, goal, 0f);
-        return moved;
     }
 
     /** Damped spring of {@code which} toward {@code goal}: stiffness k, damping ratio zeta. */
@@ -208,7 +258,8 @@ final class TabMotion {
             case 4: return scaleY;
             case 5: return panel;
             case 6: return glow;
-            default: return shown;
+            case 7: return shown;
+            default: return lean;
         }
     }
 
@@ -221,7 +272,8 @@ final class TabMotion {
             case 4: return scaleYV;
             case 5: return panelV;
             case 6: return glowV;
-            default: return shownV;
+            case 7: return shownV;
+            default: return leanV;
         }
     }
 
@@ -234,7 +286,8 @@ final class TabMotion {
             case 4: scaleY = x; scaleYV = v; break;
             case 5: panel = x; panelV = v; break;
             case 6: glow = x; glowV = v; break;
-            default: shown = x; shownV = v; break;
+            case 7: shown = x; shownV = v; break;
+            default: lean = x; leanV = v; break;
         }
     }
 }

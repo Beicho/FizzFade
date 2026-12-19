@@ -145,33 +145,49 @@ final class TabFace {
         }
     }
 
-    /** Bounds of the tab nearest to fractional index {@code at} blended with its neighbour. */
+    /** Bounds of the tab nearest to fractional index {@code at} blended with its neighbour (extrapolating gently for edge lean). */
     float centerAt(float at) {
-        if (tabs.isEmpty()) return 0f;
+        int n = tabs.size();
+        if (n == 0) return 0f;
+        if (n == 1) return tabs.get(0).cx + at * (tabs.get(0).right - tabs.get(0).left);
+        if (at < 0f) {
+            float step = tabs.get(1).cx - tabs.get(0).cx;
+            return tabs.get(0).cx + at * step;
+        }
+        if (at > n - 1) {
+            float step = tabs.get(n - 1).cx - tabs.get(n - 2).cx;
+            return tabs.get(n - 1).cx + (at - (n - 1)) * step;
+        }
         int i = (int) Math.floor(at);
-        if (i < 0) return tabs.get(0).cx;
-        if (i >= tabs.size() - 1) return tabs.get(tabs.size() - 1).cx;
+        if (i >= n - 1) return tabs.get(n - 1).cx;
         float f = at - i;
         return tabs.get(i).cx + (tabs.get(i + 1).cx - tabs.get(i).cx) * f;
     }
 
-    /** Width of a tab slot around fractional index {@code at}. */
+    /** Width of a tab slot around fractional index {@code at}, smoothly interpolated between neighbours. */
     float slotAt(float at) {
-        if (tabs.isEmpty()) return 0f;
-        int i = Math.max(0, Math.min(tabs.size() - 1, Math.round(at)));
-        Tab t = tabs.get(i);
-        return t.right - t.left;
+        int n = tabs.size();
+        if (n == 0) return 0f;
+        if (n == 1 || at <= 0f) { Tab t = tabs.get(0); return t.right - t.left; }
+        if (at >= n - 1) { Tab t = tabs.get(n - 1); return t.right - t.left; }
+        int i = (int) Math.floor(at);
+        float f = at - i;
+        Tab a = tabs.get(i), b = tabs.get(i + 1);
+        float wa = a.right - a.left, wb = b.right - b.left;
+        return wa + (wb - wa) * f;
     }
 
-    /** Fractional index under x (between tab centres, clamped). */
+    /** Fractional index under x (extrapolated past edge tab centres so edge drags rubber-band). */
     float indexAt(float x) {
         int n = tabs.size();
         if (n <= 1) return 0f;
-        if (x <= tabs.get(0).cx) return 0f;
+        float first = tabs.get(0).cx, second = tabs.get(1).cx;
+        if (x < first) return second > first ? (x - first) / (second - first) : 0f;
         for (int i = 0; i < n - 1; i++) {
             float a = tabs.get(i).cx, b = tabs.get(i + 1).cx;
             if (x <= b) return i + (b > a ? (x - a) / (b - a) : 0f);
         }
-        return n - 1;
+        float prev = tabs.get(n - 2).cx, last = tabs.get(n - 1).cx;
+        return (n - 1) + (last > prev ? (x - last) / (last - prev) : 0f);
     }
 }

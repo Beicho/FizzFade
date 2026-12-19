@@ -155,6 +155,8 @@ final class PlayerHook {
         View seek = find(view, "playing_seek_container_view");
         if (seek == null || !(seek.getParent() instanceof ViewGroup)) { diagnostics.throttled("player_skip", "reason=no_seek_container", 60000); return; }
         ViewGroup root = (ViewGroup) seek.getParent();
+        View titleBlock = find(view, "playing_track_title_artist_layout");
+        View actions = find(view, "playing_actions_container");
         View first = root.getChildCount() > 0 ? root.getChildAt(0) : null;
         ViewGroup.LayoutParams lp = first == null ? null : first.getLayoutParams();
         View background = first instanceof ImageView && lp != null && lp.width == ViewGroup.LayoutParams.MATCH_PARENT
@@ -163,9 +165,10 @@ final class PlayerHook {
         Card old = take(delegate);
         if (old != null) old.detach("recreated");
         Card card = new Card(delegate, root);
-        String layers = card.start(background, cover, ui);
+        String layers = card.start(background, cover, titleBlock, actions, seek, ui);
         cards.put(delegate, new WeakReference<>(card));
-        diagnostics.event("player_attach", layers + " background=" + (background != null) + " cover_found=" + (cover != null));
+        diagnostics.event("player_attach", layers + " background=" + (background != null) + " cover_found=" + (cover != null)
+            + " title=" + (titleBlock != null) + " actions=" + (actions != null));
     }
 
     private View find(View root, String name) {
@@ -242,13 +245,14 @@ final class PlayerHook {
 
         Card(Object delegate, ViewGroup root) { this.delegate = new WeakReference<>(delegate); this.root = root; }
 
-        String start(View background, View cover, HostDiagnostics.Ui ui) throws Exception {
+        String start(View background, View cover, View titleBlock, View actions, View seek, HostDiagnostics.Ui ui) throws Exception {
             live = true;
             UiGuard.install(app);
             String layers = "skin=off";
             if (ui.player) {
-                skin = new PlayerSkin(root, background, cover, this);
-                layers = skin.attach(ui.playerBg, ui.playerCover);
+                skin = new PlayerSkin(root, background, cover, titleBlock, actions, seek, this);
+                layers = skin.attach(ui.playerBg, ui.playerCover, ui.playerGlass, ui.playerType);
+                skin.updateLive(ui.playerGlass, ui.playerType, ui.tabRefract);
             }
             if (ui.player && ui.playerCover) {
                 Object d = delegate.get();
@@ -286,6 +290,7 @@ final class PlayerHook {
                 return true;
             }
             if (skin != null && !ui.player) { skin.detach(); skin = null; }
+            else if (skin != null) skin.updateLive(ui.playerGlass, ui.playerType, ui.tabRefract);
             try {
                 // Targets appear when the host binds the song; look again now and then until found.
                 boolean stale = trims.isEmpty();

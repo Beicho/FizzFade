@@ -279,6 +279,7 @@ final class LyricsHook {
             container = (FrameLayout) recycler.getParent();
             UiGuard.install(app);
             view = new LyricsView(container.getContext(), this, clock);
+            view.setBlurEnabled(ui.lyricsBlur);
             container.addView(view, container.indexOfChild(recycler) + 1,
                 new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             hostAlpha = recycler.getAlpha();
@@ -345,7 +346,9 @@ final class LyricsHook {
         private boolean sync() {
             try {
                 if (view == null || recycler == null) return true;
-                if (!diagnostics.ui().lyrics) { main.post(() -> { Object c = controller.get(); if (c != null) sessions.remove(c); detach("switched_off"); }); return true; }
+                HostDiagnostics.Ui ui = diagnostics.ui();
+                if (!ui.lyrics) { main.post(() -> { Object c = controller.get(); if (c != null) sessions.remove(c); detach("switched_off"); }); return true; }
+                view.setBlurEnabled(ui.lyricsBlur);
                 float alpha = recycler.getAlpha();
                 if (alpha != 0f) { hostAlpha = alpha; recycler.setAlpha(0f); }
                 if (view.getAlpha() != hostAlpha) view.setAlpha(hostAlpha);
@@ -353,6 +356,7 @@ final class LyricsHook {
                 if (view.getVisibility() != visibility) view.setVisibility(visibility);
                 if (backdrop != null) {
                     backdrop.follow(pageRoot);
+                    backdrop.setPlaying(clock.running());
                     if (backdrop.getVisibility() != visibility) backdrop.setVisibility(visibility);
                     backdrop.resume();
                 }

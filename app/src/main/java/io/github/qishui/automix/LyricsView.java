@@ -64,15 +64,17 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
     private final int pad, padLeft, gap, interludeH;
     private final TextPaint sung = new TextPaint(Paint.ANTI_ALIAS_FLAG), unsung = new TextPaint(Paint.ANTI_ALIAS_FLAG),
         sweep = new TextPaint(Paint.ANTI_ALIAS_FLAG), glow = new TextPaint(Paint.ANTI_ALIAS_FLAG), transPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG), press = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG), press = new Paint(Paint.ANTI_ALIAS_FLAG),
+        pressRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final LinearGradient edge = new LinearGradient(0, 0, 1, 0, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
     private final Matrix edgeMatrix = new Matrix();
     private final RenderNode live = new RenderNode("qishui-lyric-live");
-    /** Blur in half steps of 1.1dp (0..3.3dp, as before), so a line can ease between levels. */
-    private final RenderEffect[] blurs = new RenderEffect[7];
+    private final RenderNode leaving = new RenderNode("qishui-lyric-leaving");
+    /** Finer blur steps (0..3.6dp in 0.40dp increments) for smooth depth-of-field rack focus. */
+    private final RenderEffect[] blurs = new RenderEffect[10];
 
     private Laid laid;
-    private int active = -1;
+    private int active = -1, prevActive = -1, liveBlur = -1, leavingBlur = -1;
     private float[] pos = new float[0], vel = new float[0], target = new float[0], act = new float[0], actVel = new float[0], expand = new float[0], top = new float[0],
         blur = new float[0], blurVel = new float[0], expandVel = new float[0];
     /** 0 following the song, 1 scrolled by hand: dims less and drops the blur, eased both ways. */
@@ -80,7 +82,7 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
     /** Smooth tap-press highlight alpha & subtle scale feedback. */
     private final float[] pressAmt = {0f}, pressVel = {0f};
     private long[] release = new long[0];
-    private boolean frameQueued, attached, failed;
+    private boolean frameQueued, attached, failed, blurEnabled = true;
     private long lastFrame;
 
     // Manual scrolling.
@@ -122,7 +124,11 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         transPaint.setColor(Color.WHITE);
         dot.setColor(Color.WHITE);
         press.setColor(Color.argb(26, 255, 255, 255));
+        pressRim.setStyle(Paint.Style.STROKE);
+        pressRim.setStrokeWidth(0.9f * dp);
+        pressRim.setColor(Color.argb(56, 255, 255, 255));
         live.setClipToBounds(false);
+        leaving.setClipToBounds(false);
         ViewConfiguration config = ViewConfiguration.get(context);
         slop = config.getScaledTouchSlop();
         minFling = config.getScaledMinimumFlingVelocity();
@@ -133,7 +139,7 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         // Soft top/bottom edge fade so lyrics dissolve into the backdrop instead of hard-clipping.
         setVerticalFadingEdgeEnabled(true);
         setFadingEdgeLength(Math.round(56 * dp));
-        if (Build.VERSION.SDK_INT >= 31) for (int i = 1; i < blurs.length; i++) blurs[i] = RenderEffect.createBlurEffect(i * 0.55f * dp, i * 0.55f * dp, Shader.TileMode.CLAMP);
+        if (Build.VERSION.SDK_INT >= 31) for (int i = 1; i < blurs.length; i++) blurs[i] = RenderEffect.createBlurEffect(i * 0.40f * dp, i * 0.40f * dp, Shader.TileMode.CLAMP);
         if (Build.VERSION.SDK_INT >= 35) setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
     }
 
@@ -150,9 +156,9 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         int textWidth = Math.max(1, width - Math.round(26 * dp) - Math.round(40 * dp));
         Typeface bold = Typeface.create(Typeface.DEFAULT, 700, false);
         TextPaint main = new TextPaint(Paint.ANTI_ALIAS_FLAG), credit = new TextPaint(Paint.ANTI_ALIAS_FLAG), trans = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        main.setTypeface(bold); main.setColor(Color.WHITE); main.setTextSize(sp(context, 27));
+        main.setTypeface(bold); main.setColor(Color.WHITE); main.setTextSize(sp(context, 28)); main.setLetterSpacing(-0.015f);
         credit.setColor(Color.WHITE); credit.setTextSize(sp(context, 13));
-        trans.setTypeface(Typeface.create(Typeface.DEFAULT, 500, false)); trans.setColor(Color.argb(160, 255, 255, 255)); trans.setTextSize(sp(context, 16));
+        trans.setTypeface(Typeface.create(Typeface.DEFAULT, 500, false)); trans.setColor(Color.argb(166, 255, 255, 255)); trans.setTextSize(sp(context, 15.5f)); trans.setLetterSpacing(0.005f);
         Block[] blocks = new Block[model.lines.length];
         for (int i = 0; i < blocks.length; i++) {
             LyricsModel.Line line = model.lines[i];
@@ -161,7 +167,7 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
             if (line.kind == LyricsModel.INTERLUDE) continue;
             TextPaint paint = line.kind == LyricsModel.CREDIT ? credit : main;
             block.main = StaticLayout.Builder.obtain(line.text, 0, line.text.length(), paint, textWidth)
-                .setLineSpacing(0, line.kind == LyricsModel.CREDIT ? 1.1f : 1.08f).setIncludePad(false)
+                .setLineSpacing(0, line.kind == LyricsModel.CREDIT ? 1.1f : 1.06f).setIncludePad(false)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY).build();
             block.mainH = block.main.getHeight();
             block.h = block.mainH;
@@ -199,7 +205,7 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         } else {
             pos = new float[n]; vel = new float[n]; target = new float[n]; act = new float[n]; actVel = new float[n];
             expand = new float[n]; top = new float[n + 1]; release = new long[n]; blur = new float[n]; blurVel = new float[n]; expandVel = new float[n];
-            active = -2; manual = false; resumeAt = 0; pressed = -1; lastPressed = -1; pressAmt[0] = 0f; pressVel[0] = 0f;
+            active = -2; prevActive = -1; liveBlur = -1; leavingBlur = -1; manual = false; resumeAt = 0; pressed = -1; lastPressed = -1; pressAmt[0] = 0f; pressVel[0] = 0f;
             removeCallbacks(autoResume);
             scroller.abortAnimation();
         }
@@ -216,6 +222,7 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         if (current == null) return;
         long t = clock.at(System.nanoTime());
         active = current.model.activeAt(t);
+        prevActive = -1;
         for (int i = 0; i < expand.length; i++) {
             expand[i] = current.model.lines[i].kind == LyricsModel.INTERLUDE ? (i == active ? 1 : 0) : 1;
             act[i] = i == active ? 1 : 0; actVel[i] = 0;
@@ -317,14 +324,28 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         if (next != active) {
             int previous = active;
             active = next;
-            // Apple Music cascade: the sung line moves first, each following line a beat later
-            // on a slightly sub-linear curve so distant lines catch up organically.
+            prevActive = (previous >= 0 && previous != next) ? previous : -1;
+            // Bidirectional Apple Music spring cascade: the newly active line leads, neighbours
+            // follow on an organic sub-linear wave in the direction of travel.
             for (int i = 0; i < release.length; i++) {
-                if (previous < -1 || next < previous || i <= next) {
+                if (previous < -1 || i == next) {
                     release[i] = now;
+                } else if (next >= previous) {
+                    if (i < next) {
+                        int dist = Math.min(4, next - i);
+                        release[i] = now + dist * 16_000_000L;
+                    } else {
+                        int dist = Math.min(7, i - next);
+                        release[i] = now + Math.round(Math.pow(dist, 0.90) * 34_000_000L);
+                    }
                 } else {
-                    int dist = Math.min(7, i - next);
-                    release[i] = now + Math.round(Math.pow(dist, 0.92) * 38_000_000L);
+                    if (i < next) {
+                        int dist = Math.min(7, next - i);
+                        release[i] = now + Math.round(Math.pow(dist, 0.90) * 30_000_000L);
+                    } else {
+                        int dist = Math.min(4, i - next);
+                        release[i] = now + dist * 16_000_000L;
+                    }
                 }
             }
         }
@@ -359,13 +380,21 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
             if (now >= release[i]) target[i] = rest;
             moving |= spring(i, pos, vel, target[i], 148f, 0.92f, dt, 0.35f);
         }
+        if (prevActive >= 0 && (prevActive >= act.length || act[prevActive] <= 0.02f)) prevActive = -1;
         return moving || dragging || (manual && !scroller.isFinished()) || clock.running();
     }
 
-    /** Blur level (half steps, 0..6) a line is heading to: by distance from the sung line, none while scrolled by hand. */
+    /** Toggles Apple Music depth-of-field blur on non-active lines live. */
+    void setBlurEnabled(boolean enabled) {
+        if (blurEnabled == enabled) return;
+        blurEnabled = enabled;
+        wake();
+    }
+
+    /** Blur level (0..9, 0.40dp steps) a line is heading to: by distance from the sung line, none while scrolled by hand or disabled. */
     private float blurGoal(int i) {
-        if (manual || i == active) return 0f;
-        return 2f * Math.min(3, Math.abs(i - Math.max(0, active)));
+        if (!blurEnabled || manual || i == active) return 0f;
+        return 3f * Math.min(3, Math.abs(i - Math.max(0, active)));
     }
 
     /** Distance-graduated base opacity so lines near the sung line stay clearer than distant ones. */
@@ -413,8 +442,11 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
             if (line.kind == LyricsModel.INTERLUDE) { if (expand[i] > 0.01f) dots(canvas, line, y, t, expand[i]); continue; }
             float pAmt = i == pressTarget ? pressAmt[0] : 0f;
             if (pAmt > 0.01f) {
-                press.setAlpha(Math.round(28 * pAmt));
-                canvas.drawRoundRect(padLeft - 12 * dp, y - 8 * dp, w - 16 * dp, y + block.h + 8 * dp, 14 * dp, 14 * dp, press);
+                float pl = padLeft - 14 * dp, pt = y - 10 * dp, pr = w - 16 * dp, pb = y + block.h + 10 * dp, cr = 16 * dp;
+                press.setAlpha(Math.round(32 * pAmt));
+                canvas.drawRoundRect(pl, pt, pr, pb, cr, cr, press);
+                pressRim.setAlpha(Math.round(62 * pAmt));
+                canvas.drawRoundRect(pl, pt, pr, pb, cr, cr, pressRim);
             }
             float a = act[i];
             float scale = (INACTIVE_SCALE + (1f - INACTIVE_SCALE) * a) * (1f - 0.015f * pAmt);
@@ -423,17 +455,22 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
             float alpha = dim + (1f - dim) * a;
             if (line.kind == LyricsModel.CREDIT) { alpha *= 0.78f; scale = 1f; }
             if (!hw) { soft(canvas, block, y, alpha, scale); continue; }
-            boolean sweeping = line.units != null && i == active;
-            RenderNode node = sweeping ? live : block.node;
-            if (sweeping) {
-                record(live, current, i, t, w);
+            boolean isActiveSweep = line.units != null && i == active;
+            boolean isLeavingSweep = line.units != null && i == prevActive && a > 0.02f;
+            RenderNode node = isActiveSweep ? live : (isLeavingSweep ? leaving : block.node);
+            int level = Math.max(0, Math.min(blurs.length - 1, Math.round(blur[i])));
+            if (isActiveSweep || isLeavingSweep) {
+                record(node, current, i, t, w, dim, alpha);
                 node.setAlpha(1f);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    if (isActiveSweep && level != liveBlur) { node.setRenderEffect(blurs[level]); liveBlur = level; }
+                    else if (isLeavingSweep && level != leavingBlur) { node.setRenderEffect(blurs[level]); leavingBlur = level; }
+                }
             } else {
                 // HWUI drops a node's display list once it is left out of a frame (scrolled away, or
                 // replaced by the live node while sung), so re-record on demand.
                 if (!block.recorded || !node.hasDisplayList()) recordStatic(block, w);
                 node.setAlpha(alpha);
-                int level = Math.max(0, Math.min(blurs.length - 1, Math.round(blur[i])));
                 if (Build.VERSION.SDK_INT >= 31 && level != block.blur) { node.setRenderEffect(blurs[level]); block.blur = level; }
             }
             node.setPivotX(padLeft);
@@ -456,17 +493,20 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
         block.recorded = true;
     }
 
-    /** The sung line: per unit dim text, the sweep edge, lift and glow on long notes. */
-    private void record(RenderNode node, Laid current, int index, long t, int w) {
+    /** The sung (or smoothly settling outgoing) line: per-unit dim text, sweep edge, lift and glow. */
+    private void record(RenderNode node, Laid current, int index, long t, int w, float dim, float sungAlpha) {
         LyricsModel.Line line = current.model.lines[index];
         Block block = current.blocks[index];
         node.setPosition(0, 0, w, Math.round(block.h + pad * 2));
-        if (Build.VERSION.SDK_INT >= 31) node.setRenderEffect(null);
         float a = act[index];
-        unsung.setAlpha(Math.round(255 * (INACTIVE_ALPHA + (UNSUNG_ALPHA - INACTIVE_ALPHA) * a)));
+        float unsungA = dim + (UNSUNG_ALPHA - dim) * a;
+        sung.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, sungAlpha))));
+        sweep.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, sungAlpha))));
+        unsung.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, unsungA))));
         float size = block.main.getPaint().getTextSize();
-        sung.setTextSize(size); unsung.setTextSize(size); sweep.setTextSize(size); glow.setTextSize(size);
-        // Scale lift by act[index] so the line rises smoothly on entry and avoids a 1-frame snap on handoff.
+        float tracking = block.main.getPaint().getLetterSpacing();
+        for (TextPaint tp : new TextPaint[] {sung, unsung, sweep, glow}) { tp.setTextSize(size); tp.setLetterSpacing(tracking); }
+        // Scale lift by act[index] so words rise smoothly on entry and float down seamlessly on handoff.
         float lift = 2.4f * dp * a, feather = 24 * dp;
         String text = line.text;
         StaticLayout layout = block.main;
@@ -494,15 +534,20 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
                     continue;
                 }
                 float rise = -lift * ease(p);
-                float g = emphasis(unit, t);
+                float emph = emphasis(unit, t) * a;
+                float front = (p > 0f && p < 1f) ? (float) Math.sin(p * Math.PI) * 0.28f * a : 0f;
+                float g = Math.max(emph, front);
                 float left = block.cx[unit.start];
                 float right = unitRight(unit, block, layout);
-                if (g > 0.01f) {
+                boolean scaled = emph > 0.01f;
+                if (scaled) {
                     float cxm = (left + right) / 2f;
                     float base = layout.getLineBaseline(block.row[unit.start]);
                     c.save();
-                    c.scale(1f + 0.055f * g, 1f + 0.055f * g, cxm, base - size * 0.35f);
-                    glow.setAlpha(Math.round(74 * g));
+                    c.scale(1f + 0.055f * emph, 1f + 0.055f * emph, cxm, base - size * 0.35f);
+                }
+                if (g > 0.01f) {
+                    glow.setAlpha(Math.round(78 * g));
                     glow.setShadowLayer(10 * dp * g + 1, 0, 0, Color.argb(Math.round(195 * g), 255, 255, 255));
                     run(c, layout, block, text, unit.start, unit.end, glow, rise);
                 }
@@ -516,12 +561,13 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
                     edge.setLocalMatrix(edgeMatrix);
                     run(c, layout, block, text, unit.start, unit.end, sweep, rise);
                 }
-                if (g > 0.01f) c.restore();
+                if (scaled) c.restore();
                 u++;
             }
             if (block.trans != null) {
                 c.translate(0, block.transTop);
-                block.trans.getPaint().setAlpha(Math.round(165 * (0.55f + 0.45f * a)));
+                float transFactor = dim + (1f - dim) * (0.55f + 0.45f * a);
+                block.trans.getPaint().setAlpha(Math.round(165 * Math.max(0f, Math.min(1f, transFactor))));
                 block.trans.draw(c);
                 block.trans.getPaint().setAlpha(160);
             }
@@ -578,12 +624,12 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
     /** Long held notes glow and swell smoothly while sung, then settle on a soft quadratic tail. */
     private static float emphasis(LyricsModel.Unit unit, long t) {
         long d = unit.duration();
-        if (d < 1000 || t <= unit.t0 || t > unit.t1 + 500) return 0f;
+        if (d < 850 || t <= unit.t0 || t > unit.t1 + 550) return 0f;
         if (t <= unit.t1) {
-            float p = Math.min(1f, (t - unit.t0) / (float) Math.min(d, 900));
+            float p = Math.min(1f, (t - unit.t0) / (float) Math.min(d, 850));
             return (float) Math.sin(p * Math.PI / 2);
         }
-        float tail = 1f - (t - unit.t1) / 500f;
+        float tail = 1f - (t - unit.t1) / 550f;
         return tail * tail;
     }
 
@@ -592,17 +638,23 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
     private void dots(Canvas canvas, LyricsModel.Line line, float y, long t, float e) {
         long d = Math.max(1, line.end - line.start);
         float phase = (t % 2400) / 2400f * (float) (Math.PI * 2);
-        float breathe = 1f + 0.07f * (float) Math.sin(phase);
         // The dots shrink and fade over the last half second on an S-curve instead of a straight ramp.
         float tail = LyricsModel.progress(line.end - 500, line.end, t);
         tail = tail * tail * (3f - 2f * tail);
-        float scale = breathe * (1f - tail) * e;
+        float env = (1f - tail) * e;
         float cy = y + interludeH / 2f, r = 4.6f * dp;
         for (int k = 0; k < 3; k++) {
             float p = LyricsModel.progress(line.start + d * k / 3, line.start + d * (k + 1) / 3, t);
-            float wave = (float) Math.sin(phase - k * 0.75f) * 1.6f * dp * (1f - tail) * e;
-            dot.setAlpha(Math.round(255 * (0.30f + 0.70f * p) * (1f - tail) * e));
-            canvas.drawCircle(padLeft + r + k * 15 * dp * scale, cy + wave, r * scale, dot);
+            float pulse = 0.88f + 0.14f * (float) Math.sin(phase - k * 0.85f) + 0.08f * p;
+            float wave = (float) Math.sin(phase - k * 0.85f) * 1.6f * dp * env;
+            float cx = padLeft + r + k * 15.5f * dp * env;
+            float radius = r * pulse * env;
+            if (p > 0.05f && env > 0.05f) {
+                dot.setAlpha(Math.round(52 * p * env));
+                canvas.drawCircle(cx, cy + wave, radius * 1.85f, dot);
+            }
+            dot.setAlpha(Math.round(255 * (0.28f + 0.72f * p) * env));
+            canvas.drawCircle(cx, cy + wave, radius, dot);
         }
     }
 
@@ -653,7 +705,8 @@ final class LyricsView extends View implements Choreographer.FrameCallback {
                 }
                 if (dragging) {
                     float max = Math.max(0, top[top.length - 1] - gap), dy = lastY - y;
-                    if (manualScroll < 0 || manualScroll > max) dy *= 0.4f;
+                    float over = manualScroll < 0 ? -manualScroll : (manualScroll > max ? manualScroll - max : 0f);
+                    if (over > 0f) dy /= (1f + over / (90f * dp));
                     manualScroll += dy;
                     lastY = y;
                     wake();

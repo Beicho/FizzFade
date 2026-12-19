@@ -51,6 +51,7 @@ final class LyricsDemo {
             @Override public void stats(String detail) { LocalDiagnostics.event(activity, "lyrics_demo_frames", detail); }
         }, clock);
         holder[0] = view;
+        view.setBlurEnabled(ConfigProvider.prefs(activity).getBoolean("ui_lyrics_blur", true));
         LyricsBackdrop backdrop = new LyricsBackdrop(activity, () -> { });
         root.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         FrameLayout.LayoutParams area = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);

@@ -81,6 +81,17 @@ class SettingsStore(private val context: Context) {
         ModuleActions.setBoolean(context, key, value)
     }
 
+    /** True when every Apple Music UI, Liquid Glass and trim switch is enabled. */
+    fun isApplePresetActive(): Boolean =
+        SettingsSchema.TOGGLES.filter { it.ui() }.all { isOn(it.key) }
+
+    /** Enables the full Apple Music UI, Liquid Glass, trim and smoothness suite in one tap. */
+    fun applyApplePreset() {
+        for (toggle in SettingsSchema.TOGGLES) {
+            if (toggle.ui() && !isOn(toggle.key)) set(toggle.key, true)
+        }
+    }
+
     /** Folded away while the switch it depends on (and, for the mix, the master switch) is off. */
     fun available(toggle: SettingsSchema.Toggle): Boolean {
         val parent = toggle.parent ?: return true

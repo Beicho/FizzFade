@@ -34,6 +34,7 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
         + "float3 field(float2 p) {\n"
         + "  float t = time;\n"
         + "  p += 0.035 * float2(sin(p.y * 5.0 + t * 0.31), cos(p.x * 4.0 - t * 0.27));\n"
+        + "  p += 0.018 * float2(cos(p.y * 2.8 - t * 0.19), sin(p.x * 3.2 + t * 0.23));\n"
         + "  float3 col = base.rgb;\n"
         + "  col = mix(col, c0.rgb, w(p, b01.xy, 0.62));\n"
         + "  col = mix(col, c1.rgb, w(p, b01.zw, 0.58));\n"
@@ -63,8 +64,9 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
     private final java.util.List<Runnable> ticks = new java.util.ArrayList<>();
     private final android.graphics.Rect visible = new android.graphics.Rect();
     private final float[] centers = new float[8];
-    private float time;
-    private boolean parked, yields;
+    private float time, flowSpeed = 1f;
+    private long lastTickMs;
+    private boolean parked, yields, playing = true;
 
     LyricsBackdrop(Context context, Runnable failure) {
         super(context);
@@ -161,6 +163,9 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
     /** For backdrops under the lyric page: stop while a lyric view is animating on top. */
     void yieldToLyrics() { yields = true; }
 
+    /** Gently slows the flowing field to a serene drift while paused, resuming full flow on play. */
+    void setPlaying(boolean value) { playing = value; }
+
     private boolean onScreen() {
         if (yields && SystemClock.uptimeMillis() - LyricsView.lastFrameAt < 250) return false;
         return attached && getWindowVisibility() == VISIBLE && isShown() && getGlobalVisibleRect(visible) && !TabHook.covers(this);
@@ -172,7 +177,9 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
         // Off-screen pager cards and covered windows stop here; the owner's pre-draw resumes them.
         if (!onScreen()) { parked = true; return; }
         long t = SystemClock.uptimeMillis();
-        if (t - lastDraw >= 33) {
+        // Run at ~60 fps during active track-to-track colour morphs, ~30 fps during steady ambient flow.
+        long interval = blendStart != 0 ? 16L : 33L;
+        if (t - lastDraw >= interval) {
             lastDraw = t;
             invalidate();
             for (int i = 0; i < ticks.size(); i++) ticks.get(i).run();
@@ -182,7 +189,7 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
             queued = true;
             // Wake for the next repaint, not on every vsync in between: at 120 Hz three of every four
             // callbacks only looked at the clock (and walked the view tree for onScreen()).
-            long wait = 33 - (SystemClock.uptimeMillis() - lastDraw);
+            long wait = (blendStart != 0 ? 16L : 33L) - (SystemClock.uptimeMillis() - lastDraw);
             if (wait > 1) Choreographer.getInstance().postFrameCallbackDelayed(this, wait);
             else Choreographer.getInstance().postFrameCallback(this);
         }
@@ -257,7 +264,12 @@ final class LyricsBackdrop extends View implements Choreographer.FrameCallback {
         int sw = Math.max(1, w / SCALE), sh = Math.max(1, h / SCALE);
         RuntimeShader s = (RuntimeShader) shader;
         paint.setShader(s);
-        time = (SystemClock.uptimeMillis() % 3_600_000L) / 1000f;
+        long nowMs = SystemClock.uptimeMillis();
+        float dt = lastTickMs == 0 ? 1f / 30f : Math.min(0.1f, (nowMs - lastTickMs) / 1000f);
+        lastTickMs = nowMs;
+        float targetSpeed = playing ? 1f : 0.22f;
+        flowSpeed += (targetSpeed - flowSpeed) * Math.min(1f, dt * 3.5f);
+        time += dt * flowSpeed;
         centers(time, w / (float) h);
         s.setFloatUniform("size", sw, sh);
         bindField(s);

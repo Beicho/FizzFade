@@ -14,7 +14,7 @@ import de.robv.android.xposed.XposedBridge;
 
 /** LSPosed + logcat always; bounded retrying IPC once an application context exists. */
 final class HostDiagnostics {
-    static final String VERSION = "0.6.1";
+    static final String VERSION = "0.7.0";
     private final ArrayDeque<String> pending = new ArrayDeque<>();
     private final Map<String, Long> throttled = new HashMap<>();
     private Context context;
@@ -96,16 +96,20 @@ final class HostDiagnostics {
 
     /** Interface switches; each hook point reads its own flag. */
     static final class Ui {
-        final boolean lyrics, word, seek, backdrop, player, playerCover, playerBg, trimTags, trimFollow, trimDots, trimPendant, trimCoin, tab, shortLyrics,
-            tabFace, tabOrb, tabWelfare, refresh, blurThrottle;
+        final boolean lyrics, word, lyricsBlur, seek, backdrop, player, playerCover, playerGlass, playerType, playerBg,
+            trimTags, trimFollow, trimDots, trimPendant, trimCoin, tab, shortLyrics,
+            tabFace, tabRefract, tabOrb, tabHaptic, tabWelfare, refresh, blurThrottle;
         final int epoch;
         Ui(Bundle values) {
             lyrics = values == null || values.getBoolean("ui_lyrics", true);
             word = values == null || values.getBoolean("ui_lyrics_word", true);
+            lyricsBlur = values == null || values.getBoolean("ui_lyrics_blur", true);
             seek = values == null || values.getBoolean("ui_lyrics_seek", true);
             backdrop = values == null || values.getBoolean("ui_lyrics_bg", true);
             player = values == null || values.getBoolean("ui_player", true);
             playerCover = values == null || values.getBoolean("ui_player_cover", true);
+            playerGlass = values == null || values.getBoolean("ui_player_glass", true);
+            playerType = values == null || values.getBoolean("ui_player_type", true);
             playerBg = values == null || values.getBoolean("ui_player_bg", true);
             trimTags = values == null || values.getBoolean("ui_trim_tags", true);
             trimFollow = values == null || values.getBoolean("ui_trim_follow", true);
@@ -115,7 +119,9 @@ final class HostDiagnostics {
             tab = values == null || values.getBoolean("ui_tab", true);
             shortLyrics = values == null || values.getBoolean("ui_short_lyrics", true);
             tabFace = values == null || values.getBoolean("ui_tab_face", true);
+            tabRefract = values == null || values.getBoolean("ui_tab_refract", true);
             tabOrb = values == null || values.getBoolean("ui_tab_orb", true);
+            tabHaptic = values == null || values.getBoolean("ui_tab_haptic", true);
             tabWelfare = values == null || values.getBoolean("ui_tab_welfare", true);
             refresh = values == null || values.getBoolean("ui_refresh", true);
             blurThrottle = values == null || values.getBoolean("ui_blur_throttle", true);

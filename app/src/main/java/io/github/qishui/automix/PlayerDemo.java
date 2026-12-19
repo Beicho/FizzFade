@@ -79,15 +79,16 @@ final class PlayerDemo {
         card.addView(title, titleLp);
 
         LinearLayout actions = new LinearLayout(activity);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setGravity(Gravity.CENTER);
         for (String glyph : new String[] {"♡ 2.4万", "评论 318", "分享", "···"}) {
-            TextView t = text(activity, glyph, 14, Typeface.NORMAL, 220);
-            t.setPadding(0, 0, Math.round(22 * d), 0);
-            actions.addView(t);
+            TextView t = text(activity, glyph, 14, Typeface.NORMAL, 235);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(Math.round(8 * d), Math.round(4 * d), Math.round(8 * d), Math.round(4 * d));
+            actions.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         actionsLp.leftMargin = actionsLp.rightMargin = Math.round(32 * d);
-        actionsLp.bottomMargin = Math.round(168 * d);
+        actionsLp.bottomMargin = Math.round(166 * d);
         card.addView(actions, actionsLp);
 
         SeekBar seek = new SeekBar(activity);
@@ -147,11 +148,12 @@ final class PlayerDemo {
         HostDiagnostics demoDiagnostics = new HostDiagnostics();
         android.os.Bundle switches = new android.os.Bundle();
         android.content.SharedPreferences prefs = ConfigProvider.prefs(activity);
-        for (String key : new String[] {"ui_tab", "ui_tab_face", "ui_tab_orb", "ui_tab_welfare", "ui_player", "ui_player_cover", "ui_player_bg", "ui_short_lyrics"})
+        for (String key : new String[] {"ui_tab", "ui_tab_face", "ui_tab_refract", "ui_tab_orb", "ui_tab_haptic", "ui_tab_welfare",
+                "ui_player", "ui_player_cover", "ui_player_glass", "ui_player_type", "ui_player_bg", "ui_short_lyrics"})
             switches.putBoolean(key, prefs.getBoolean(key, true));
         demoDiagnostics.preview(switches);
         TabHook.demo(bar, demoDiagnostics, activity.getApplicationContext(), names);
-        PlayerSkin skin = new PlayerSkin(card, background, cover,
+        PlayerSkin skin = new PlayerSkin(card, background, cover, title, actions, seek,
             (stage, error) -> { LocalDiagnostics.error(activity, "player_demo_" + stage, error); dialog.dismiss(); });
         boolean[] playing = {true};
         Handler handler = new Handler(Looper.getMainLooper());
@@ -194,7 +196,12 @@ final class PlayerDemo {
         });
         dialog.setContentView(root);
         dialog.setOnShowListener(x -> {
-            String layers = skin.attach(true, true);
+            boolean bgOn = prefs.getBoolean("ui_player_bg", true);
+            boolean covOn = prefs.getBoolean("ui_player_cover", true);
+            boolean glOn = prefs.getBoolean("ui_player_glass", true);
+            boolean tyOn = prefs.getBoolean("ui_player_type", true);
+            String layers = skin.attach(bgOn, covOn, glOn, tyOn);
+            skin.updateLive(glOn, tyOn, prefs.getBoolean("ui_tab_refract", true));
             LocalDiagnostics.event(activity, "player_demo", layers);
             seek.setProgress(380);
             handler.post(tick);

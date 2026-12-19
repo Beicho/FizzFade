@@ -146,7 +146,7 @@ final class TabHook {
         private Drawable hostBackground;
         private int failures, aboveMargin = -1, savedHeight, savedLeft, savedRight, savedBottom, lastHost = 1, attributionColor;
         private int[] savedPadding;
-        private boolean dead, logged, saved, layoutDirty = true, faceOn, orbOn, dark = true, attributionHidden;
+        private boolean dead, logged, saved, layoutDirty = true, faceOn, orbOn, refractOn = true, hapticOn = true, dark = true, attributionHidden;
         private java.lang.reflect.Method itemExtra, selectedId;
         private TextPaint attribution;
         private java.lang.reflect.Field attributionText;
@@ -269,6 +269,8 @@ final class TabHook {
             root = (ViewGroup) bar.getParent();
             boolean frameLayout = root instanceof FrameLayout;
             faceOn = ui.tabFace && frameLayout && Build.VERSION.SDK_INT >= 29;
+            if (refractOn != ui.tabRefract) { refractOn = ui.tabRefract; glassStale = true; }
+            hapticOn = ui.tabHaptic;
             if (surface == null) {
                 surface = new Surface(bar.getContext(), this);
                 face = new TabFace(dp, bar.getResources().getDisplayMetrics().scaledDensity);
@@ -702,16 +704,16 @@ final class TabHook {
         private boolean stepOrb(float dt) {
             float[] x = orbX, v = orbV;
             x[0] = orbPress; v[0] = orbPressV; x[1] = orbSel; x[2] = glyphMix;
-            boolean moving = PlayerModel.spring(x, v, 0, orbHeld ? 1f : 0f, 300f, 0.5f, dt, 0.002f);
+            boolean moving = PlayerModel.spring(x, v, 0, orbHeld ? 1f : 0f, 360f, 0.72f, dt, 0.002f);
             // The capsule's selection glides and fades; the round button's used to pop on and off, and
             // its glyph (wave / play / pause) to swap in one frame. Both ease now, like the capsule's.
-            moving |= PlayerModel.spring(x, v, 1, orbSelected() ? 1f : 0f, 500f, 1f, dt, 0.004f);
+            moving |= PlayerModel.spring(x, v, 1, orbSelected() ? 1f : 0f, 480f, 0.96f, dt, 0.004f);
             int glyph = orbGlyph();
             if (glyph != glyphNow) {
                 if (glyphNow >= 0) { glyphWas = glyphNow; x[2] = 0f; v[2] = 0f; }
                 glyphNow = glyph;
             }
-            moving |= PlayerModel.spring(x, v, 2, 1f, 420f, 1f, dt, 0.004f);
+            moving |= PlayerModel.spring(x, v, 2, 1f, 380f, 0.90f, dt, 0.004f);
             orbPress = x[0]; orbPressV = v[0]; orbSel = x[1]; glyphMix = x[2];
             return moving;
         }
@@ -719,7 +721,7 @@ final class TabHook {
         /** The bubble's rectangle this frame: tab slot, lifted and stretched, on the moving capsule. */
         private void bubble(boolean on) {
             if (!on || face.tabs.isEmpty() || motion.shown <= 0.01f) { bubbleRect.setEmpty(); return; }
-            float x0 = face.centerAt(motion.value), slot = face.slotAt(motion.value);
+            float x0 = face.centerAt(motion.value + motion.lean), slot = face.slotAt(motion.value);
             float cx = rest.centerX() + faceDx + (x0 - rest.centerX()) * faceScale, cy = rest.centerY() + faceDy;
             float w = slot * faceScale * motion.stretchX(), h = (rest.height() - 2f * INSET_DP * dp) * faceScale * motion.stretchY();
             bubbleRect.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f);
@@ -773,17 +775,16 @@ final class TabHook {
         private void recordGlass() {
             final Drawable background = root.getBackground();
             final int base = Color.alpha(lastHost) >= 128 ? (lastHost | 0xFF000000) : Color.rgb(16, 16, 18);
-            // Regular glass keeps its glyphs legible over bright, busy pages: a half dimming in dark
-            // mode (Apple's dark tab bars read about that much darker than what is under them).
-            final int tint = dark ? Color.argb(128, 18, 18, 22) : Color.argb(140, 250, 250, 252);
+            // Regular glass keeps its glyphs legible over bright, busy pages while letting cover tones shine through.
+            final int tint = dark ? Color.argb(120, 18, 18, 24) : Color.argb(136, 250, 250, 254);
             TabGlass.Content page = c -> {
                 c.drawColor(base);
                 TabGlass.page(c, root, background, sources);
                 c.drawColor(tint);
             };
-            float blur = 10f * dp, lensH = 12f * dp, lensA = 16f * dp;
-            glass.record(glassRest, page, glass.barEffect(glassRest.width(), glassRest.height(), blur, lensH, lensA));
-            if (!orbBase.isEmpty()) orbGlass.record(orbBase, page, orbGlass.barEffect(orbBase.width(), orbBase.height(), blur, lensH, lensA));
+            float blur = 10.5f * dp, lensH = 12f * dp, lensA = 16f * dp;
+            glass.record(glassRest, page, glass.barEffect(glassRest.width(), glassRest.height(), blur, lensH, lensA, dark, refractOn));
+            if (!orbBase.isEmpty()) orbGlass.record(orbBase, page, orbGlass.barEffect(orbBase.width(), orbBase.height(), blur, lensH, lensA, dark, refractOn));
             else orbGlass.discard();
         }
 
@@ -808,6 +809,7 @@ final class TabHook {
             final Drawable background = root.getBackground();
             final int base = Color.alpha(lastHost) >= 128 ? (lastHost | 0xFF000000) : Color.rgb(16, 16, 18);
             final int platter = dark ? Color.argb(Math.round(46 * (1f - press)), 255, 255, 255) : Color.argb(Math.round(20 * (1f - press)), 0, 0, 0);
+            final int droplet = dark ? Color.argb(Math.round(18 * press), 255, 255, 255) : Color.argb(Math.round(36 * press), 255, 255, 255);
             face.magnify(magnify);
             final boolean overhang = press > 0.01f;
             bubble.record(bubbleRect, c -> {
@@ -815,12 +817,12 @@ final class TabHook {
                 if (overhang) { c.drawColor(base); TabGlass.page(c, root, background, sources); }
                 glass.draw(c);
                 if (platter != 0) c.drawColor(platter);
-                if (press > 0.01f) c.drawColor(Color.argb(Math.round(8 * press), 0, 0, 0));
+                if (press > 0.01f) c.drawColor(droplet);
                 int saved = c.save();
                 face(c);
                 for (int i = 0; i < face.tabs.size() && i < face.tinted.size(); i++) c.drawRenderNode(face.tinted.get(i));
                 c.restoreToCount(saved);
-            }, press > 0.01f ? TabGlass.lens(bubbleRect.width(), bubbleRect.height(), 10f * dp * press, 14f * dp * press, 1f) : null);
+            }, (refractOn && press > 0.01f) ? TabGlass.lens(bubbleRect.width(), bubbleRect.height(), 16f * dp * press, 20f * dp * press, 1f, 0.24f * press, 0.065f * press) : null);
         }
 
         /** The faces' transform this frame: the capsule's press growth and rubber band. */
@@ -935,7 +937,7 @@ final class TabHook {
         void touchMove(float x, float dx) {
             motion.drag(face.indexAt(x), dx);
             int at = motion.settling();
-            if (at != lastHaptic) { lastHaptic = at; pad.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); }
+            if (at != lastHaptic) { lastHaptic = at; if (hapticOn) pad.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); }
             surface.postInvalidateOnAnimation();
         }
 
@@ -976,6 +978,8 @@ final class TabHook {
         boolean orbSelected() { return orbTab != null && selected != null && selected == orbTab.id; }
 
         TabFace face() { return face; }
+
+        boolean haptic() { return hapticOn; }
 
         boolean dark() { return dark; }
 
@@ -1101,6 +1105,7 @@ final class TabHook {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             float x = getLeft() + e.getX();
+            float dy = Math.abs(e.getY() - getHeight() / 2f);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     lastX = x;
@@ -1112,7 +1117,9 @@ final class TabHook {
                     lastX = x;
                     return true;
                 case MotionEvent.ACTION_UP:
-                    skin.touchUp();
+                    // Dragging far upward off the bar cancels the selection instead of committing accidentally.
+                    if (getHeight() > 0 && dy > getHeight() * 2.2f) skin.touchCancel();
+                    else skin.touchUp();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     skin.touchCancel();
@@ -1132,11 +1139,16 @@ final class TabHook {
             this.skin = skin;
             setClickable(true);
             setContentDescription("播放");
-            setOnClickListener(v -> skin.orbClicked());
+            setOnClickListener(v -> {
+                if (skin.haptic()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                skin.orbClicked();
+            });
         }
 
         @Override public void setPressed(boolean pressed) {
+            boolean was = isPressed();
             super.setPressed(pressed);
+            if (pressed && !was && skin.haptic()) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             skin.orbPressed(pressed);
         }
     }
@@ -1149,11 +1161,15 @@ final class TabHook {
         private final Skin skin;
         private final float dp;
         private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG), fade = new Paint(), rim = new Paint(Paint.ANTI_ALIAS_FLAG),
-            fill = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG), inner = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill = new Paint(Paint.ANTI_ALIAS_FLAG), glow = new Paint(Paint.ANTI_ALIAS_FLAG), inner = new Paint(Paint.ANTI_ALIAS_FLAG),
+            sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF scratch = new RectF();
-        private final Matrix local = new Matrix();
+        private final Matrix local = new Matrix(), gradMatrix = new Matrix();
         private final TextPaint note = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         private final RadialGradient light = new RadialGradient(0f, 0f, 1f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
+        private final LinearGradient topSheen = new LinearGradient(0f, 0f, 0f, 1f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
+        private final LinearGradient bottomCaustic = new LinearGradient(0f, 1f, 0f, 0f, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
+        private final LinearGradient topShade = new LinearGradient(0f, 0f, 0f, 1f, Color.BLACK, Color.TRANSPARENT, Shader.TileMode.CLAMP);
         private int fadeTop = -1, fadeBottom = -1;
         private boolean fadeDark;
         int draws;
@@ -1165,7 +1181,11 @@ final class TabHook {
             dp = context.getResources().getDisplayMetrics().density;
             shadow.setMaskFilter(new android.graphics.BlurMaskFilter(12 * dp, android.graphics.BlurMaskFilter.Blur.NORMAL));
             glow.setShader(light);
-            if (Build.VERSION.SDK_INT >= 29) glow.setBlendMode(android.graphics.BlendMode.PLUS);
+            inner.setShader(topShade);
+            if (Build.VERSION.SDK_INT >= 29) {
+                glow.setBlendMode(android.graphics.BlendMode.PLUS);
+                sheen.setBlendMode(android.graphics.BlendMode.PLUS);
+            }
             note.setTextSize(10f * context.getResources().getDisplayMetrics().scaledDensity);
             note.setTextAlign(Paint.Align.CENTER);
             setClickable(false);
@@ -1196,6 +1216,7 @@ final class TabHook {
             canvas.translate(0, -getTop());
             boolean dark = skin.dark();
             TabMotion m = skin.motion;
+            float angle = m.lightAngleDeg();
             // Bottom fade under the glass: keeps the page from clashing with the gesture bar.
             int top = Math.round(skin.rest.top - 24 * dp), bottom = getTop() + getHeight();
             if (top != fadeTop || bottom != fadeBottom || dark != fadeDark) {
@@ -1210,15 +1231,17 @@ final class TabHook {
             }
             boolean hardware = canvas.isHardwareAccelerated() && !LyricsBackdrop.capture(canvas, this);
             // Soft shadows (Kyant Shadow.Default: 24dp, offset radius/6, 10% black; stronger on dark pages).
-            shadow.setColor(Color.argb(dark ? 46 : 26, 0, 0, 0));
-            shadow(canvas, capsule, 4 * dp);
-            if (!skin.orbRect.isEmpty()) shadow(canvas, skin.orbRect, 4 * dp);
+            shadow.setColor(Color.argb(dark ? 48 : 26, 0, 0, 0));
+            shadow(canvas, capsule, (4f + 1.5f * m.press) * dp);
+            if (!skin.orbRect.isEmpty()) shadow(canvas, skin.orbRect, (4f + 3f * skin.orbPress) * dp);
 
-            // The capsule's glass and its rim.
+            // The capsule's glass, top inner sheen, interactive touch glow, and specular rim.
             if (hardware && !skin.glass.failed()) skin.glass.draw(canvas);
             else plain(canvas, capsule, dark);
+            sheenAt(canvas, capsule, dark ? 22 : 44, dark ? 10 : 18);
             glowAt(canvas, capsule, m.glow, skin.bubbleRect.isEmpty() ? capsule.centerX() : skin.bubbleRect.centerX());
-            TabGlass.rim(canvas, capsule, 0.75f * dp, dark ? 0.5f : 0.65f, rim);
+            float barRim = (dark ? 0.56f : 0.72f) + 0.20f * Math.min(1f, m.glow);
+            TabGlass.rim(canvas, capsule, 0.8f * dp, barRim, angle, 2.0f, 0.16f, rim);
 
             // Faces, then the selection bubble over the selected one.
             TabFace face = skin.face();
@@ -1234,8 +1257,8 @@ final class TabHook {
                 float a = Math.max(0f, Math.min(1f, m.shown));
                 int layer = a < 0.99f ? canvas.saveLayerAlpha(b.left - 30 * dp, b.top - 30 * dp, b.right + 30 * dp, b.bottom + 30 * dp, Math.round(255 * a)) : -1;
                 if (m.press > 0.01f) {
-                    shadow.setColor(Color.argb(Math.round(40 * m.press), 0, 0, 0));
-                    shadow(canvas, b, 4 * dp);
+                    shadow.setColor(Color.argb(Math.round((dark ? 54 : 34) * m.press), 0, 0, 0));
+                    shadow(canvas, b, (2f + 6f * m.press) * dp);
                 }
                 if (hardware && !skin.bubble.failed()) skin.bubble.draw(canvas);
                 else {
@@ -1243,13 +1266,32 @@ final class TabHook {
                     canvas.drawRoundRect(b, b.height() / 2f, b.height() / 2f, fill);
                 }
                 if (m.press > 0.01f) {
-                    // Inner shade along the top edge and Kyant's rim, both growing with the lift.
+                    // Zero-allocation droplet meniscus: subtle top depth shade, bright inner specular sheen,
+                    // faint bottom caustic bounce, and a crisp dynamic specular rim growing with lift.
                     int saved = canvas.save();
                     canvas.clipPath(TabGlass.capsule(b));
-                    inner.setShader(new LinearGradient(0, b.top, 0, b.top + b.height() * 0.45f, Color.argb(Math.round(34 * m.press), 0, 0, 0), Color.TRANSPARENT, Shader.TileMode.CLAMP));
-                    canvas.drawRect(b, inner);
+                    float shadeH = Math.max(1f, b.height() * 0.42f);
+                    gradMatrix.setScale(1f, shadeH);
+                    gradMatrix.postTranslate(0f, b.top);
+                    topShade.setLocalMatrix(gradMatrix);
+                    inner.setAlpha(Math.round((dark ? 22 : 28) * m.press));
+                    canvas.drawRect(b.left, b.top, b.right, b.top + shadeH, inner);
+                    float sheenH = Math.max(1f, b.height() * 0.34f);
+                    gradMatrix.setScale(1f, sheenH);
+                    gradMatrix.postTranslate(0f, b.top);
+                    topSheen.setLocalMatrix(gradMatrix);
+                    sheen.setShader(topSheen);
+                    sheen.setAlpha(Math.round((dark ? 38 : 64) * m.press));
+                    canvas.drawRect(b.left, b.top, b.right, b.top + sheenH, sheen);
+                    float causticH = Math.max(1f, b.height() * 0.28f);
+                    gradMatrix.setScale(1f, causticH);
+                    gradMatrix.postTranslate(0f, b.bottom - causticH);
+                    bottomCaustic.setLocalMatrix(gradMatrix);
+                    sheen.setShader(bottomCaustic);
+                    sheen.setAlpha(Math.round((dark ? 24 : 36) * m.press));
+                    canvas.drawRect(b.left, b.bottom - causticH, b.right, b.bottom, sheen);
                     canvas.restoreToCount(saved);
-                    TabGlass.rim(canvas, b, 0.75f * dp, 0.9f * m.press, rim);
+                    TabGlass.rim(canvas, b, 0.85f * dp, 0.96f * m.press, angle, 1.85f, 0.22f, rim);
                 }
                 if (layer >= 0) canvas.restoreToCount(layer);
             }
@@ -1264,17 +1306,48 @@ final class TabHook {
                     fill.setColor(dark ? Color.argb(Math.round(46 * sel), 255, 255, 255) : Color.argb(Math.round(20 * sel), 0, 0, 0));
                     canvas.drawCircle(o.centerX(), o.centerY(), o.height() / 2f - INSET_DP * dp, fill);
                 }
+                sheenAt(canvas, o, dark ? 22 : 44, dark ? 10 : 18);
                 glowAt(canvas, o, skin.orbPress, o.centerX());
-                TabGlass.rim(canvas, o, 0.75f * dp, dark ? 0.5f : 0.65f, rim);
+                float orbRim = (dark ? 0.56f : 0.72f) + 0.32f * Math.min(1f, skin.orbPress);
+                TabGlass.rim(canvas, o, 0.8f * dp, orbRim, -135f + skin.orbPress * 8f, 1.95f, 0.16f, rim);
                 float size = 28 * dp * (o.height() / Math.max(1f, skin.orbRest.height()));
                 int color = mix(skin.off(), skin.accent(), sel);
                 int now = skin.glyphNow >= 0 ? skin.glyphNow : skin.orbGlyph();
                 float swap = Math.max(0f, Math.min(1f, skin.glyphMix));
-                // SF Symbols' "replace": the old glyph shrinks away as the new one grows in.
-                if (skin.glyphWas >= 0 && swap < 0.996f)
+                // SF Symbols' "replace": outgoing glyph shrinks & eases away with a subtle twist as the new one blooms in.
+                if (skin.glyphWas >= 0 && swap < 0.996f) {
+                    int s = canvas.save();
+                    canvas.rotate(10f * swap, o.centerX(), o.centerY());
                     face.glyph(canvas, skin.glyphWas, o.centerX(), o.centerY(), size * (1f - 0.3f * swap), fade(color, 1f - swap));
+                    canvas.restoreToCount(s);
+                }
+                int s = canvas.save();
+                if (swap < 0.996f) canvas.rotate(-10f * (1f - swap), o.centerX(), o.centerY());
                 face.glyph(canvas, now, o.centerX(), o.centerY(), size * (0.7f + 0.3f * swap), fade(color, swap));
+                canvas.restoreToCount(s);
             }
+        }
+
+        /** Delicate top-edge specular reflection + bottom bounce inside a glass capsule (zero allocations). */
+        private void sheenAt(Canvas canvas, RectF r, int topAlpha, int bottomAlpha) {
+            if (r.isEmpty()) return;
+            int saved = canvas.save();
+            canvas.clipPath(TabGlass.capsule(r));
+            float topH = Math.max(1f, r.height() * 0.36f);
+            gradMatrix.setScale(1f, topH);
+            gradMatrix.postTranslate(0f, r.top);
+            topSheen.setLocalMatrix(gradMatrix);
+            sheen.setShader(topSheen);
+            sheen.setAlpha(topAlpha);
+            canvas.drawRect(r.left, r.top, r.right, r.top + topH, sheen);
+            float botH = Math.max(1f, r.height() * 0.24f);
+            gradMatrix.setScale(1f, botH);
+            gradMatrix.postTranslate(0f, r.bottom - botH);
+            bottomCaustic.setLocalMatrix(gradMatrix);
+            sheen.setShader(bottomCaustic);
+            sheen.setAlpha(bottomAlpha);
+            canvas.drawRect(r.left, r.bottom - botH, r.right, r.bottom, sheen);
+            canvas.restoreToCount(saved);
         }
 
         private static int mix(int a, int b, float t) {

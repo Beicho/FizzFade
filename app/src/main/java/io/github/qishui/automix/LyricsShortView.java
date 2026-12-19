@@ -9,7 +9,6 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.os.SystemClock;
 import android.text.TextPaint;
 import android.view.Choreographer;
 import android.view.View;
@@ -21,8 +20,6 @@ import android.view.View;
  * view glide sideways to keep the sweep in sight. Draws only; touches go to the host's container.
  */
 final class LyricsShortView extends View implements Choreographer.FrameCallback {
-    private static final long CHANGE_MS = 380;
-
     /** One laid-out line. */
     private static final class Shown {
         final LyricsModel.Line line;
@@ -47,12 +44,14 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
     private final LinearGradient edge = new LinearGradient(0, 0, 1, 0, Color.WHITE, Color.TRANSPARENT, Shader.TileMode.CLAMP);
     private final Rect visible = new Rect();
     private Shown current, previous;
-    private long changedAt, previousTime;
-    private float scroll, scrollV, previousScroll;
+    private long previousTime;
+    /** Spring-driven line handoff (0 → 1) and horizontal auto-scroll. */
+    private final float[] springX = {1f, 0f}, springV = {0f, 0f};
+    private float previousScroll;
     private boolean attached, queued, parked;
     private long lastFrame;
-    /** Sweep edge and scroll of the last repaint; frames that would draw the same picture are skipped. */
-    private float paintedEdge = Float.NaN, paintedScroll = Float.NaN;
+    /** Sweep edge, scroll and handoff of the last repaint; unchanged frames are skipped. */
+    private float paintedEdge = Float.NaN, paintedScroll = Float.NaN, paintedMix = Float.NaN;
 
     LyricsShortView(Context context, LyricsClock clock) {
         super(context);
@@ -77,14 +76,14 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
     }
 
     @Override protected float getLeftFadingEdgeStrength() {
-        return scroll > 1f ? Math.min(1f, scroll / (20f * dp)) : 0f;
+        return springX[1] > 1f ? Math.min(1f, springX[1] / (20f * dp)) : 0f;
     }
 
     @Override protected float getRightFadingEdgeStrength() {
         Shown s = current;
         if (s == null) return 0f;
         float avail = getWidth() - getPaddingLeft() - getPaddingRight();
-        float overflow = s.width - avail - scroll;
+        float overflow = s.width - avail - springX[1];
         return overflow > 1f ? Math.min(1f, overflow / (20f * dp)) : 0f;
     }
 
@@ -96,12 +95,14 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         // Preserve the outgoing line's actual sweep progress instead of flashing it 100% lit.
         previousTime = clock.at(System.nanoTime());
         current = new Shown(line, lit);
-        changedAt = SystemClock.uptimeMillis();
+        springX[0] = previous == null ? 1f : 0f;
+        springV[0] = 0f;
         // The outgoing line lifts away from where it was scrolled to, not from its start: a long line
         // used to jump sideways by its whole scroll in the first frame of the change.
-        previousScroll = scroll;
-        scroll = 0; scrollV = 0;
+        previousScroll = springX[1];
+        springX[1] = 0f; springV[1] = 0f;
         paintedEdge = Float.NaN;
+        paintedMix = Float.NaN;
         wake();
     }
 
@@ -135,7 +136,8 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
         if (!onScreen()) { parked = true; return; }
         float dt = lastFrame == 0 ? 1f / 120f : Math.min(0.05f, (now - lastFrame) / 1e9f);
         lastFrame = now;
-        boolean moving = SystemClock.uptimeMillis() - changedAt < CHANGE_MS;
+        boolean moving = PlayerModel.spring(springX, springV, 0, 1f, 240f, 0.90f, dt, 0.002f);
+        if (!moving && springX[0] >= 1f) previous = null;
         Shown s = current;
         float edge = -1f;
         if (s != null) {
@@ -143,16 +145,15 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
             float avail = getWidth() - getPaddingLeft() - getPaddingRight();
             float goal = 0;
             if (s.width > avail && avail > 0) goal = Math.max(0, Math.min(s.width - avail, edge - avail * 0.62f));
-            float[] x = {scroll}, v = {scrollV};
-            moving |= PlayerModel.spring(x, v, 0, goal, 120f, 1f, dt, 0.3f);
-            scroll = x[0]; scrollV = v[0];
+            moving |= PlayerModel.spring(springX, springV, 1, goal, 140f, 0.95f, dt, 0.3f);
         }
         // Repaint only when the picture changes. Between words, after a line is fully lit and in
         // instrumental gaps nothing moves, yet every repaint re-records the play page and drives a
         // whole-window frame (and the bar's glass) at the display's full rate.
-        if (moving || !(Math.abs(edge - paintedEdge) < 0.25f) || scroll != paintedScroll) {
+        if (moving || !(Math.abs(edge - paintedEdge) < 0.25f) || springX[1] != paintedScroll || springX[0] != paintedMix) {
             paintedEdge = edge;
-            paintedScroll = scroll;
+            paintedScroll = springX[1];
+            paintedMix = springX[0];
             invalidate();
         }
         // Paused (no more time reports) or idle: stop; the next report wakes the view.
@@ -180,19 +181,18 @@ final class LyricsShortView extends View implements Choreographer.FrameCallback 
 
     @Override protected void onDraw(Canvas canvas) {
         if (LyricsBackdrop.capture(canvas, this)) return;
-        long nowMs = SystemClock.uptimeMillis();
-        float k = Math.min(1f, (nowMs - changedAt) / (float) CHANGE_MS);
-        float inv = 1f - k;
-        // Strong ease-out (quartic) for snappy line handoff with a soft settle.
-        float ease = 1f - inv * inv * inv * inv;
+        float progress = Math.max(0f, Math.min(1f, springX[0]));
         long t = clock.at(lastFrame == 0 ? System.nanoTime() : lastFrame);
-        if (previous != null && k < 1f) {
-            draw(canvas, previous, -14 * dp * ease, 1f - ease, 1f - 0.04f * ease, previousTime, previousScroll);
+        if (previous != null && progress < 0.996f) {
+            // Outgoing line clears slightly faster so consecutive lines never collide muddily.
+            float outAlpha = (float) Math.pow(1f - progress, 1.45);
+            draw(canvas, previous, -14 * dp * progress, outAlpha, 1f - 0.05f * progress, previousTime, previousScroll);
         }
         if (current != null) {
-            float inAlpha = previous == null ? 1f : ease;
-            float inScale = previous == null ? 1f : 0.96f + 0.04f * ease;
-            draw(canvas, current, 14 * dp * (1f - ease), inAlpha, inScale, t, scroll);
+            float inU = Math.max(0f, Math.min(1f, (progress - 0.06f) / 0.90f));
+            float inAlpha = previous == null ? 1f : inU * inU * (3f - 2f * inU);
+            float inScale = previous == null ? 1f : 0.95f + 0.05f * springX[0];
+            draw(canvas, current, 14 * dp * (1f - springX[0]), inAlpha, inScale, t, springX[1]);
         }
     }
 
